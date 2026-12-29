@@ -200,7 +200,15 @@ $('link-close').addEventListener('click', () => {
   shareButton.focus()
 })
 
-for (const { id, name } of examples) picker.add(new Option(name, id))
+for (const { id, name, group } of examples) {
+  let heading = [...picker.children].find(e => e.label === group && e.tagName === 'OPTGROUP')
+  if (!heading) {
+    heading = document.createElement('optgroup')
+    heading.label = group
+    picker.append(heading)
+  }
+  heading.append(new Option(name, id))
+}
 picker.addEventListener('change', () => {
   const example = examples.find(e => e.id === picker.value)
   picker.value = ''
