@@ -7,6 +7,7 @@ const HEIGHT = 720
 const FPS = 30
 const MAX_MS = 60000
 const WARM_UP_MS = 1500
+const GIVE_UP_MS = 3000   // some drivers may never finish the warm-up
 const FORMATS = [
   'video/mp4;codecs=avc1.640028,mp4a.40.2',
   'video/mp4;codecs=avc1.42E01E,mp4a.40.2',
@@ -60,9 +61,9 @@ const browser = () => ({
 /**
  * visuals() and audio() return the current modules (visuals may be null),
  * source is the blood canvas, program() gives {value, firstLine}.
- * onState gets {recording, seconds, extension}.
+ * onState gets {recording, seconds, extension}; onSaved gets the file name, or null if nothing was captured.
  */
-export function createRecorder({ visuals, source, audio, program, onState, env = browser() }) {
+export function createRecorder({ visuals, source, audio, program, onState, onSaved, env = browser() }) {
   const format = env.MediaRecorder && env.createCanvas().captureStream
     ? pickFormat(type => env.MediaRecorder.isTypeSupported(type))
     : null
@@ -137,6 +138,7 @@ export function createRecorder({ visuals, source, audio, program, onState, env =
       }
       recorder.start()
       env.setTimeout(() => (recorder.state === 'inactive' ? recorder.onstop() : recorder.stop()), WARM_UP_MS)
+      env.setTimeout(resolve, GIVE_UP_MS)
     }).catch(() => {})
   }
 
@@ -173,10 +175,14 @@ export function createRecorder({ visuals, source, audio, program, onState, env =
       recorder.ondataavailable = event => chunks.push(event.data)
       recorder.onstop = () => {
         for (const track of stream.getTracks()) track.stop()
-        const url = env.createURL(new Blob(chunks, { type: format.mimeType }))
+        const blob = new Blob(chunks, { type: format.mimeType })
+        if (!blob.size) return onSaved(null)
+        const url = env.createURL(blob)
         const stamp = new Date().toISOString().slice(0, 19).replace(/\D/g, '')
-        env.download(url, `bloodrave-${stamp}.${format.extension}`)
+        const name = `bloodrave-${stamp}.${format.extension}`
+        env.download(url, name)
         env.setTimeout(() => env.revokeURL(url), 10000)
+        onSaved(name)
       }
       recorder.onerror = () => stop()
       recorder.start()

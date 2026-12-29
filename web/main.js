@@ -107,6 +107,7 @@ async function play() {
       playing = true
       tempo = tempoOf(sent)
       visuals?.setPlaying(true)
+      recorder?.prepare()   // so that Record starts at once later
       // A loop was muted or unmuted while starting.
       if (muteMask(loopNames(editor.value), muted) !== sentMask) run()
     }
@@ -282,14 +283,15 @@ loopRow.addEventListener('click', event => {
 })
 recordButton.addEventListener('click', async () => {
   if (recorder.recording) return recorder.stop()
+  dropLinkNotices()
   recordButton.disabled = true
+  recordButton.textContent = 'Starting'
   try {
     if (!playing) await play()
-    if (playing) {
-      recordButton.textContent = 'Get ready'
-      await recorder.prepare()
-    }
+    const could = playing
+    if (playing) await recorder.prepare()
     if (playing) await recorder.start()
+    if (could && !recorder.recording) notice('No clip was made: the music stopped before recording began. Press Record again.', 'about-link')
   } catch (error) {
     console.warn(error)
     notice('The clip could not be recorded.')
@@ -416,13 +418,16 @@ async function boot() {
     audio: () => audio,
     program: () => ({ value: editor.value, firstLine: editor.firstLine }),
     onState({ recording, seconds, extension }) {
-      recordButton.textContent = recording ? `Stop clip 0:${String(seconds).padStart(2, '0')}` : 'Record'
+      recordButton.textContent = recording ? `Save clip 0:${String(seconds).padStart(2, '0')}` : 'Record'
       recordButton.classList.toggle('recording', recording)
-      const said = recording ? 'Recording' : 'Clip saved'
-      if ($('said').textContent !== said) $('said').textContent = said
+      if (recording && $('said').textContent !== 'Recording') $('said').textContent = 'Recording'
       if (recording && seconds === 0 && extension === 'webm') {
         notice('This browser can only record WebM, which X may not accept.', 'about-link')
       }
+    },
+    onSaved(name) {
+      $('said').textContent = ''
+      notice(name ? `Clip saved in your downloads: ${name}` : 'The clip came out empty. Press Record again.', 'about-link')
     },
   })
   recordButton.hidden = !recorder?.supported

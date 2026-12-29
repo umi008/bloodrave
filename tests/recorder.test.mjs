@@ -21,7 +21,7 @@ const context2d = () => new Proxy({ calls: [] }, {
   set: (target, key, value) => (target[key] = value, true),
 })
 
-function setup({ supported = () => true } = {}) {
+function setup({ supported = () => true, data = 'x', silent = false } = {}) {
   const env = { time: 0, intervals: new Map(), timeouts: [], urls: [], revoked: [], downloads: [], tracks: [], recorders: [] }
   const track = () => {
     const t = { stopped: false, stop() { this.stopped = true }, clone: track }
@@ -42,18 +42,21 @@ function setup({ supported = () => true } = {}) {
     start() { this.state = 'recording' }
     stop() {
       this.state = 'inactive'
-      this.ondataavailable({ data: new Blob(['x']) })
+      if (silent) return
+      this.ondataavailable({ data: new Blob([data]) })
       this.onstop()
     }
   }
   env.visuals = { onFrame: null }
   env.states = []
+  env.saved = []
   env.recorder = createRecorder({
     visuals: () => env.visuals,
     source: { width: 100, height: 100 },
     audio: () => ({ captureStream: () => stream([], [sound]) }),
     program: () => ({ value: 'loop a\n  sample kick\n', firstLine: 0 }),
     onState: state => env.states.push(state),
+    onSaved: name => env.saved.push(name),
     env: {
       MediaRecorder,
       createCanvas: () => ({ width: 0, height: 0, getContext: context2d, captureStream: () => stream([track()], []) }),
@@ -133,4 +136,24 @@ test('the encoder is warmed up once, with a clip that is thrown away', async () 
   assert.equal(env.downloads.length, 0)
   assert.equal(env.intervals.size, 0)
   assert.ok(env.tracks.filter(t => t !== env.sound).every(t => t.stopped))
+})
+
+test('the page hears the name of the saved file, or null when there was nothing to save', async () => {
+  const env = setup()
+  await env.recorder.start()
+  env.recorder.stop()
+  assert.deepEqual(env.saved, [env.downloads[0].name])
+
+  const empty = setup({ data: '' })
+  await empty.recorder.start()
+  empty.recorder.stop()
+  assert.deepEqual(empty.saved, [null])
+  assert.equal(empty.downloads.length, 0)
+})
+
+test('an encoder that never answers cannot hold the button', async () => {
+  const env = setup({ silent: true })
+  const ready = env.recorder.prepare()
+  for (const fn of env.timeouts) fn()
+  assert.equal(await Promise.race([ready.then(() => 'ready'), new Promise(r => setTimeout(r, 200, 'stuck'))]), 'ready')
 })
