@@ -128,17 +128,22 @@ export function createRecorder({ visuals, source, audio, program, onState, onSav
     return warm ??= new Promise(resolve => {
       const [out, ctx] = canvas()
       const stream = out.captureStream(FPS)
-      const recorder = new env.MediaRecorder(stream, { mimeType: format.mimeType })
       const timer = env.setInterval(() => ctx.fillRect(0, 0, WIDTH, HEIGHT), 1000 / FPS)
-      recorder.ondataavailable = () => {}
-      recorder.onstop = () => {
+      const release = () => {
         env.clearInterval(timer)
         for (const track of stream.getTracks()) track.stop()
         resolve()
       }
-      recorder.start()
-      env.setTimeout(() => (recorder.state === 'inactive' ? recorder.onstop() : recorder.stop()), WARM_UP_MS)
-      env.setTimeout(resolve, GIVE_UP_MS)
+      try {
+        const recorder = new env.MediaRecorder(stream, { mimeType: format.mimeType })
+        recorder.ondataavailable = () => {}
+        recorder.onstop = release
+        recorder.start()
+        env.setTimeout(() => (recorder.state === 'inactive' ? release() : recorder.stop()), WARM_UP_MS)
+        env.setTimeout(release, GIVE_UP_MS)
+      } catch {
+        release()
+      }
     }).catch(() => {})
   }
 

@@ -21,7 +21,7 @@ const context2d = () => new Proxy({ calls: [] }, {
   set: (target, key, value) => (target[key] = value, true),
 })
 
-function setup({ supported = () => true, data = 'x', silent = false } = {}) {
+function setup({ supported = () => true, data = 'x', silent = false, refuses = false } = {}) {
   const env = { time: 0, intervals: new Map(), timeouts: [], urls: [], revoked: [], downloads: [], tracks: [], recorders: [] }
   const track = () => {
     const t = { stopped: false, stop() { this.stopped = true }, clone: track }
@@ -39,7 +39,10 @@ function setup({ supported = () => true, data = 'x', silent = false } = {}) {
     static isTypeSupported = supported
     state = 'inactive'
     constructor(input, options) { this.input = input; this.options = options; env.recorders.push(this) }
-    start() { this.state = 'recording' }
+    start() {
+      if (refuses) throw new Error('no encoder')
+      this.state = 'recording'
+    }
     stop() {
       this.state = 'inactive'
       if (silent) return
@@ -156,4 +159,21 @@ test('an encoder that never answers cannot hold the button', async () => {
   const ready = env.recorder.prepare()
   for (const fn of env.timeouts) fn()
   assert.equal(await Promise.race([ready.then(() => 'ready'), new Promise(r => setTimeout(r, 200, 'stuck'))]), 'ready')
+})
+
+const idle = env => {
+  assert.equal(env.intervals.size, 0)
+  assert.ok(env.tracks.filter(t => t !== env.sound).every(t => t.stopped))
+}
+
+test('a warm-up that never ends or never starts leaves nothing running', async () => {
+  const silent = setup({ silent: true })
+  const ready = silent.recorder.prepare()
+  for (const fn of silent.timeouts) fn()
+  await ready
+  idle(silent)
+
+  const refuses = setup({ refuses: true })
+  await refuses.recorder.prepare()
+  idle(refuses)
 })
