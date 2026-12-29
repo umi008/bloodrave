@@ -72,7 +72,7 @@ void main() {
   vec3 v = normalize(vec3((0.5 - vUv.x) * 0.5, -0.12, 1.0));
   float lean = 0.28 + 0.16 * sin(vUv.x * 7.0 - uTime * 0.5);
   vec3 m = normalize(n + vec3(0.0, lean, 0.0));
-  vec3 col = bloodShade(m, v, 0.25 * (1.0 - clamp(-d / uBead, 0.0, 1.0)));
+  vec3 col = bloodShade(m, v, 0.25 * (1.0 - clamp(-d / uBead, 0.0, 1.0)), 1.0);
   // Base red so the word reads at small sizes, and two glints on the bead.
   col = col * 1.1 + vec3(0.11, 0.002, 0.004) * (0.6 + 0.6 * n.y);
   vec3 r = reflect(-v, n);

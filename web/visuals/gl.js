@@ -22,47 +22,51 @@ export function compile(gl, vs, fs) {
   return { program, u };
 }
 
-// Studio environment + material. `coag` (0..1) turns the surface dull, dark and matte.
+// Room lighting + blood material. `coag` (0..1) turns the surface dull, dark and matte.
+// Light values are linear and may exceed 1: `toScreen` rolls them off.
 export const MATERIAL = `
 uniform float uCoag;
+uniform float uGlow; // 0..1, lifts the back light on each kick
 
-// A soft rectangular light seen in direction r: centre azimuth/elevation and half sizes, radians.
-float softbox(vec3 r, float az, float el, float w, float h, float soft) {
+// A soft light seen in direction r. Gaussian falloff: a hard edge would read as a neon outline.
+float lamp(vec3 r, float az, float el, float w, float h, float soft) {
   float a = atan(r.x, -r.z) - az;
   a = atan(sin(a), cos(a));
   float e = asin(clamp(r.y, -1.0, 1.0)) - el;
-  return smoothstep(w + soft, w - soft, abs(a)) * smoothstep(h + soft, h - soft, abs(e));
+  vec2 q = vec2(max(abs(a) - w, 0.0), max(abs(e) - h, 0.0)) / soft;
+  return exp(-dot(q, q));
 }
 
-vec3 environment(vec3 r, float rough) {
-  float s = 0.07 + rough * 0.55;
-  float dim = 1.0 - rough * 0.55;
-  vec3 c = vec3(0.008, 0.002, 0.002);
-  c += vec3(2.25, 2.05, 1.95) * softbox(r,  0.75, 0.66, 0.50, 0.11, s);       // key, upper right
-  c += vec3(1.5, 1.35, 1.35) * softbox(r, -0.20, 0.95, 1.10, 0.09, s);       // long top strip
-  c += vec3(1.9, 1.5, 1.4)   * softbox(r,  1.75, 0.30, 0.10, 0.55, s);       // right rim bar
-  c += vec3(0.85, 0.5, 0.45) * softbox(r, -1.55, 0.38, 0.13, 0.40, s);       // left fill bar
-  c += vec3(0.9, 0.75, 0.72) * softbox(r, -0.55, 0.50, 0.16, 0.055, s);      // small accent
-  c += vec3(0.7, 0.55, 0.5)  * softbox(r,  0.10, 0.40, 0.75, 0.025, s);      // thin horizon line
-  c += vec3(1.2, 1.1, 1.1)   * softbox(r,  3.14, 0.75, 1.40, 0.35, s * 3.0); // behind the camera
-  c += vec3(0.075, 0.009, 0.008) * smoothstep(0.75, -0.1, r.y) * smoothstep(-0.6, 0.0, r.y); // warm room
-  c += vec3(0.10, 0.008, 0.006) * max(-r.y, 0.0);
-  return c * dim;
+// Luminance of the room. The blood gives it its colour.
+float environment(vec3 r, float rough) {
+  float s = 0.055 + rough * 0.5;
+  float c = 0.006;
+  c += (1.5 + 1.1 * uGlow) * lamp(r, 0.24, 0.15, 0.0, 0.10, s * 0.75); // low back light: the glitter path
+  c += 0.10 * lamp(r, 0.20, 0.02, 0.3, 0.0, 0.16);                    // haze over the horizon
+  c += 4.2 * lamp(r, 0.60, 0.74, 0.30, 0.02, s * 1.1);                // key strip, upper right
+  c += 1.3 * lamp(r, -0.70, 0.95, 0.50, 0.03, s * 1.6);               // top strip, left
+  c += 2.2 * lamp(r, 1.75, 0.35, 0.03, 0.40, s * 1.6);                // right rim
+  c += 1.2 * lamp(r, -1.55, 0.35, 0.03, 0.36, s * 1.8);               // left rim
+  c += 0.5 * lamp(r, 3.14, 0.85, 0.80, 0.10, 0.30);                   // behind the camera
+  return c * (1.0 - rough * 0.6);
 }
 
-// thin: 0 for deep liquid, 1 for thin sheets and filaments that let warm light through.
-vec3 bloodShade(vec3 n, vec3 v, float thin) {
+// Reflected light goes deep red, then red, and only the hottest core turns warm white.
+vec3 redLight(float l) {
+  float hot = max(l - 0.55, 0.0);
+  return l * vec3(0.78, 0.014, 0.017) + hot * hot * vec3(0.45, 0.30, 0.23);
+}
+
+// thin: 0 for deep liquid, 1 for thin sheets and filaments that let the back light through.
+// spray: 0 for the pool, 1 for airborne liquid, which catches more light and scatters it inside.
+vec3 bloodShade(vec3 n, vec3 v, float thin, float spray) {
   float nv = clamp(dot(n, v), 0.0, 1.0);
-  vec3 r = reflect(-v, n);
-  float rough = uCoag * 0.75;
-  vec3 env = environment(r, rough);
-  float fres = pow(1.0 - nv, 5.0);
-  vec3 tint = mix(vec3(0.52, 0.006, 0.010), vec3(0.20, 0.008, 0.008), uCoag);
-  vec3 col = env * tint * 1.25;                                    // coloured metallic reflection
-  col += env * env * (0.045 + 0.55 * fres) * (1.0 - 0.85 * uCoag); // clear wet coat
+  float fres = mix(0.20, 0.42, spray) + 0.6 * pow(1.0 - nv, 5.0);
+  vec3 col = redLight(environment(reflect(-v, n), max(uCoag * 0.16, spray * 0.05)) * (1.0 + 1.5 * spray) * fres * (1.0 - 0.6 * uCoag));
   float wrap = clamp(dot(n, normalize(vec3(0.5, 0.8, 0.3))) * 0.5 + 0.5, 0.0, 1.0);
-  col += vec3(0.022, 0.0006, 0.0008) * wrap * wrap;                // deep body colour
-  col += vec3(0.30, 0.012, 0.004) * thin * (0.05 + 0.9 * pow(1.0 - nv, 2.0)) * (1.0 - 0.7 * uCoag);
+  col += mix(vec3(0.010, 0.0002, 0.0004), vec3(0.075, 0.0006, 0.0012), spray) * wrap * wrap * wrap;
+  float back = clamp(dot(-v, normalize(vec3(0.24, 0.25, -1.0))), 0.0, 1.0);
+  col += vec3(0.20, 0.003, 0.003) * thin * (0.25 + 0.75 * back * back) * (1.0 + 0.5 * uGlow) * (1.0 - 0.8 * uCoag);
   return col;
 }
 
