@@ -58,7 +58,7 @@ Edits land on the next bar, and four dots count towards it. If a line has a mist
 
 The page opens with 14 programs to start from: seven originals and seven public-domain classics, such as Korobeiniki, Für Elise and the Toccata in D minor.
 
-**Share** puts the whole program in the link. No server stores it. If you edit a shared program, your own is kept and **Restore my draft** brings it back.
+**Share** puts the whole program in the link. No server stores it. If you edit a shared program, your own is kept and **Restore my draft** brings it back. Press it again for older ones.
 
 **Record** starts a clip and **Save clip** downloads it: up to 60 seconds of blood, code and sound as an MP4 (1280×720, H.264 and AAC), ready to attach to a post. Browsers that cannot write MP4 save WebM.
 

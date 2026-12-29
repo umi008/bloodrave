@@ -81,14 +81,21 @@ export function newline(value, start, end) {
 }
 
 // The visitor's program in storage. A link's program only takes the draft's place
-// once it is edited, and the draft it replaces is kept until it is restored.
+// once it is edited, and every draft replaced that way is kept until it is restored,
+// newest first.
 export function createDrafts(storage, key = 'bloodrave.draft') {
-  const backup = 'bloodrave.backup'
+  const slot = n => 'bloodrave.backup' + (n ? '.' + n : '')
   let linked = false
   // Private mode or a full disk: keep going without storage.
   const get = name => { try { return storage.getItem(name) } catch { return null } }
   const set = (name, value) => { try { storage.setItem(name, value); return true } catch { return false } }
-  const kept = () => get(backup) ?? (linked ? get(key) : null)
+  const backups = () => {
+    let count = 0
+    while (get(slot(count)) !== null) count++
+    return count
+  }
+  // Before a link's program is edited, the draft itself is still the newest work.
+  const waiting = () => (linked ? get(key) : null)
 
   return {
     read: () => get(key),
@@ -98,20 +105,23 @@ export function createDrafts(storage, key = 'bloodrave.draft') {
     own() { linked = false },
     save(source) {
       const draft = get(key)
-      if (linked && get(backup) === null && draft !== null && draft !== source && !set(backup, draft)) return
+      if (linked && draft !== null && draft !== source && !set(slot(backups()), draft)) return
       linked = false
       set(key, source)
     },
     /** The text "Restore my draft" would bring back, or null when there is none. */
     restorable(current) {
-      const text = kept()
+      const text = waiting() ?? get(slot(Math.max(0, backups() - 1)))
       return text === current ? null : text
     },
     restore() {
-      const text = kept()
+      const draft = waiting()
+      linked = false
+      if (draft !== null) return draft
+      const last = slot(Math.max(0, backups() - 1))
+      const text = get(last)
       if (text !== null && set(key, text)) {
-        linked = false
-        try { storage.removeItem(backup) } catch { /* kept, offered again */ }
+        try { storage.removeItem(last) } catch { /* kept, offered again */ }
       }
       return text
     },

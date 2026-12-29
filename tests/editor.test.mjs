@@ -121,10 +121,45 @@ test('editing a shared program keeps the own draft, across reloads and a second 
   assert.equal(drafts.restorable('link A!'), 'mine')
   drafts.shared()
   drafts.save('link B!')
-  assert.equal(drafts.restorable('link B!'), 'mine')
+  assert.equal(drafts.restore(), 'link A!')
+  assert.equal(drafts.restorable('link A!'), 'mine')
   assert.equal(drafts.restore(), 'mine')
   assert.equal(drafts.read(), 'mine')
   assert.equal(drafts.restorable('mine'), null)
+})
+
+test('work done after editing a shared program survives a second link, before and after it is edited', () => {
+  const storage = store({ 'bloodrave.draft': 'mine' })
+  const drafts = createDrafts(storage)
+  drafts.shared('link A')
+  drafts.save('link A!')
+  drafts.save('hours of work')
+  drafts.shared('link B')
+  assert.equal(drafts.restorable('link B'), 'hours of work')
+  assert.equal(drafts.restore(), 'hours of work')
+  assert.equal(drafts.read(), 'hours of work')
+  assert.equal(drafts.restorable('hours of work'), 'mine')
+  drafts.shared('link B')
+  drafts.save('link B!')
+  assert.equal(drafts.restorable('link B!'), 'hours of work')
+})
+
+test('a backup kept by an earlier version of the page is still restored', () => {
+  const drafts = createDrafts(store({ 'bloodrave.draft': 'link A!', 'bloodrave.backup': 'mine' }))
+  assert.equal(drafts.restore(), 'mine')
+  assert.equal(drafts.restorable('mine'), null)
+})
+
+test('a full disk never costs the draft that could not be backed up', () => {
+  const storage = store({ 'bloodrave.draft': 'mine' })
+  const { setItem } = storage
+  const drafts = createDrafts(storage)
+  drafts.shared('link A')
+  storage.setItem = () => { throw new Error('full') }
+  drafts.save('link A!')
+  storage.setItem = setItem
+  assert.equal(drafts.read(), 'mine')
+  assert.equal(drafts.restorable('link A!'), 'mine')
 })
 
 test('a link that is only looked at does not freeze an old draft as the backup', () => {
