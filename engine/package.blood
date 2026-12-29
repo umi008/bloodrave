@@ -1,0 +1,7 @@
+Package {
+    name: "engine"
+    version: "0.1.0"
+    toolchain: "0.0.26"
+    deps: [Dep { name: "audio", source: .Blood, caps: [] }]
+    ffi: Ffi { symbols: ["br_*"] }
+}

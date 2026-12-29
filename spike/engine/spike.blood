@@ -1,0 +1,30 @@
+namespace spike
+
+struct Spike {
+    rack: audio.HybridDrumRack
+    clips: Vec<audio.Buffer>
+    onsets: Vec<u64>
+    frame: u64
+}
+
+@export("br_new")
+pub fn new_spike() -> u64 {
+    std.hot.box_new(Spike { rack: audio.HybridDrumRack.new(), clips: [], onsets: [], frame: 0 })
+}
+
+@export("br_render")
+pub fn render(h: u64, mut left: [f32], mut right: [f32]) -> u32 {
+    let n = left.len()
+    std.hot.with_box_mut<Spike, u32>(h) { s =>
+        for i in 0..n {
+            if s.frame % 24000 == 0 {
+                s.rack.trigger(.Kick, s.clips, s.onsets, 1.0, 0.0, .None, 0.5, 0.6, 0.5, 0.3, s.frame)
+            }
+            let out = s.rack.step(s.clips, true)
+            left[i] = out.0
+            right[i] = out.1
+            s.frame += 1
+        }
+        n.to_u32()
+    }
+}
