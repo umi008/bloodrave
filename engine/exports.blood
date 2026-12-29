@@ -1,0 +1,60 @@
+/// The wasm surface. See "Engine contract" in odd/tasks/bloodrave-mvp.md.
+namespace engine
+
+@export("br_new")
+pub fn export_new(rate: f32) -> u64 {
+    // The audio package is fixed at 48 kHz, so any other rate would play out of tune.
+    if rate != 48000.0 { return 0 }
+    match std.hot.try_box_new(Engine.new()) {
+        .Ok(handle) => handle
+        .Err(_) => 0
+    }
+}
+
+@export("br_play")
+pub fn export_play(h: u64) {
+    std.hot.with_box_mut<Engine, ()>(h) { e => e.play() }
+}
+
+@export("br_stop")
+pub fn export_stop(h: u64) {
+    std.hot.with_box_mut<Engine, ()>(h) { e => e.stop() }
+}
+
+@export("br_load")
+pub fn export_load(h: u64, src: [u8], mut err: [i32]) -> i32 {
+    let loaded = std.hot.with_box_mut<Engine, Result<(), SyntaxError>>(h) { e => try e.load(src) }
+    match loaded {
+        .Ok(_) => 0
+        .Err(problem) => {
+            if err.len() >= 2 {
+                err[0] = problem.line.to_i32()
+                err[1] = problem.column.to_i32()
+            }
+            problem.code
+        }
+    }
+}
+
+@export("br_error")
+pub fn export_error(code: i32, mut out: [u8]) -> u32 {
+    let text = error_text(code)
+    let n = std.num.min<u64>(text.len(), out.len())
+    for i in 0..n { out[i] = text.byte(i) }
+    n.to_u32()
+}
+
+@export("br_render")
+pub fn export_render(h: u64, mut left: [f32], mut right: [f32], mut events: [f32]) -> u32 {
+    // A closure cannot lend these slices on, so the engine leaves its box for the call.
+    let e = std.hot.box_take<Engine>(h)
+    let count = e.render(mut left, mut right, mut events)
+    std.hot.box_put(h, move e)
+    count
+}
+
+@export("br_levels")
+pub fn export_levels(h: u64, mut out: [f32]) {
+    let levels = std.hot.with_box<Engine, [f32; 4]>(h) { e => e.levels() }
+    for i in 0..std.num.min<u64>(4, out.len()) { out[i] = levels[i] }
+}

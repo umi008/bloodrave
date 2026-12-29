@@ -1,0 +1,175 @@
+namespace engine
+
+@derive(Copy, Eq, Show)
+struct Heard {
+    kind: u32
+    frame: u64
+    midi: u32
+    velocity: f32
+}
+
+/// Renders `frames` in browser-sized blocks and collects every event with its absolute frame.
+fn run(mut e: Engine, start: u64, frames: u64, mut heard: Vec<Heard>, mut audio_out: Vec<f32>) {
+    let left: [f32; 128] = [0.0; 128]
+    let right: [f32; 128] = [0.0; 128]
+    let events: [f32; 256] = [0.0; 256]
+    for b in 0..frames / 128 {
+        let count = e.render(mut left, mut right, mut events)
+        for i in 0..count.to_u64() {
+            heard.push(Heard {
+                kind: events[i * 4].to_u32()
+                frame: start + b * 128 + events[i * 4 + 1].to_u64()
+                midi: events[i * 4 + 2].to_u32()
+                velocity: events[i * 4 + 3]
+            })
+        }
+        for x in left { audio_out.push(x) }
+    }
+}
+
+fn frames_of(heard: [Heard], kind: u32) -> Vec<u64> { [h.frame for h in heard if h.kind == kind] }
+
+fn peak(samples: [f32]) -> f32 {
+    let top: f32 = 0.0
+    for x in samples { top = std.f32.max(top, x.abs()) }
+    top
+}
+
+test "loops of different lengths repeat on exact frames" {
+    let e = Engine.new()
+    e.load(std.bytes.of_str("tempo 120\nloop a\n  sample kick\n  sleep 1\nloop b\n  sample hat\n  sleep 0.75\n"))?
+    e.play()
+    let heard: Vec<Heard> = []
+    let out: Vec<f32> = []
+    run(mut e, 0, 96000, mut heard, mut out)
+    assert frames_of(heard, KICK) == [0, 24000, 48000, 72000]
+    assert frames_of(heard, HAT) == [0, 18000, 36000, 54000, 72000, 90000]
+    assert frames_of(heard, BAR) == [0]
+    assert peak(out) > 0.3 && peak(out) < 1.0
+}
+
+test "a fractional tempo does not drift" {
+    let e = Engine.new()
+    e.load(std.bytes.of_str("tempo 133\nloop a\n  sample hat\n  sleep 1/4\n"))?
+    e.play()
+    let heard: Vec<Heard> = []
+    let out: Vec<f32> = []
+    run(mut e, 0, 480000, mut heard, mut out)
+    let hats = frames_of(heard, HAT)
+    for i in 0..hats.len() {
+        assert hats[i] == std.f64.round(i.to_f64() * 48000.0 * 60.0 / 133.0 / 4.0).to_u64()
+    }
+    assert hats.len() == 89
+}
+
+test "an edit waits for the next bar, keeps phase and changes tempo there" {
+    let e = Engine.new()
+    e.load(std.bytes.of_str("loop a\n  sample kick\n  sleep 1\nloop b\n  sample hat\n  sleep 3\n"))?
+    e.play()
+    let heard: Vec<Heard> = []
+    let out: Vec<f32> = []
+    run(mut e, 0, 30080, mut heard, mut out)
+    e.load(std.bytes.of_str("tempo 240\nloop a\n  sample rim\n  sleep 1\nloop b\n  sample hat\n  sleep 3\n"))?
+    run(mut e, 30080, 128000, mut heard, mut out)
+    assert frames_of(heard, KICK) == [0, 24000, 48000, 72000]
+    assert frames_of(heard, RIM)[0] == 96000 && frames_of(heard, RIM)[1] == 108000
+    // Beat 6 of loop b: two beats after the bar at beat 4, now at 240 BPM.
+    assert frames_of(heard, HAT) == [0, 72000, 120000, 156000]
+    let bars = [h for h in heard if h.kind == BAR]
+    assert bars[0].velocity == 1.0 && bars[1].frame == 96000 && bars[1].velocity == 1.0
+    assert bars[2].frame == 144000 && bars[2].velocity == 0.0
+}
+
+test "a syntax error leaves the music and a waiting edit alone" {
+    let e = Engine.new()
+    e.load(std.bytes.of_str("loop a\n  sample kick\n  sleep 1\n"))?
+    e.play()
+    let heard: Vec<Heard> = []
+    let out: Vec<f32> = []
+    e.load(std.bytes.of_str("loop a\n  sample rim\n  sleep 1\n"))?
+    run(mut e, 0, 12800, mut heard, mut out)
+    e.load(std.bytes.of_str("loop a\n  sample hat\n  sleep 1\n"))?
+    let failed = false
+    match try e.load(std.bytes.of_str("loop a\n  sleep oops")) {
+        .Ok(_) => ()
+        .Err(problem) => { failed = problem.line == 2 }
+    }
+    assert failed
+    run(mut e, 12800, 102400, mut heard, mut out)
+    assert frames_of(heard, KICK).len() == 0 && frames_of(heard, RIM).len() == 4
+    assert frames_of(heard, HAT)[0] == 96000
+}
+
+test "drums, bass and synth sound together and stay under the ceiling" {
+    let e = Engine.new()
+    e.load(std.bytes.of_str("tempo 140\nloop d\n  sample kick 1.5\n  sample snare 1.5\n  sample clap\n  sample open\n  sleep 1\nloop b\n  play c1\n  sleep 0.25\nloop l\n  play c4 eb4 g4 c5 eb5 g5\n  sleep 0.5\nloop p\n  synth pluck\n  play c5 g5\n  sleep 0.25\n"))?
+    e.play()
+    let heard: Vec<Heard> = []
+    let out: Vec<f32> = []
+    run(mut e, 0, 192000, mut heard, mut out)
+    let levels = e.levels()
+    assert levels[0] > 0.0 && levels[1] > 0.05 && levels[2] > 0.0 && levels[3] > 0.05
+    for x in out { assert x.is_finite() && x.abs() < 1.0 }
+}
+
+test "each voice is audible alone and falls silent after stop" {
+    for body in ["sample kick", "sample snare", "sample clap", "sample hat", "sample open", "sample rim", "play c2", "play c4", "synth pluck\n  play c4"] {
+        let e = Engine.new()
+        e.load(std.bytes.of_str("loop a\n  $body\n  sleep 2\n"))?
+        e.play()
+        let heard: Vec<Heard> = []
+        let out: Vec<f32> = []
+        run(mut e, 0, 24064, mut heard, mut out)
+        assert peak(out) > 0.08
+        e.stop()
+        run(mut e, 0, 480000, mut heard, mut out)
+        assert peak(out[out.len() - 4800..out.len()]) < 0.001
+        assert heard.len() == 2
+    }
+}
+
+test "swapping programs under a held note makes no jump" {
+    let steady = Engine.new()
+    let edited = Engine.new()
+    let source = std.bytes.of_str("loop a\n  play c2\n  sleep 8\n")
+    steady.load(source)?
+    edited.load(source)?
+    steady.play()
+    edited.play()
+    let heard: Vec<Heard> = []
+    let a: Vec<f32> = []
+    let b: Vec<f32> = []
+    run(mut steady, 0, 12800, mut heard, mut a)
+    run(mut edited, 0, 12800, mut heard, mut b)
+    edited.load(source)?
+    run(mut steady, 0, 140800, mut heard, mut a)
+    run(mut edited, 0, 140800, mut heard, mut b)
+    assert a == b
+}
+
+test "an empty program plays silence" {
+    let e = Engine.new()
+    e.play()
+    let heard: Vec<Heard> = []
+    let out: Vec<f32> = []
+    run(mut e, 0, 12800, mut heard, mut out)
+    // The reverb keeps a bias near 1e-18 against denormals.
+    assert peak(out) < 0.000001
+}
+
+@budget(max_heap_allocs: 0)
+fn render_quietly(mut e: Engine, mut left: [f32], mut right: [f32], mut events: [f32]) -> u32 {
+    e.render(mut left, mut right, mut events)
+}
+
+test "rendering without an edit never allocates" {
+    let e = Engine.new()
+    e.load(std.bytes.of_str("loop a\n  sample kick\n  play c2\n  play c4 g4\n  sleep 0.25\n"))?
+    e.play()
+    let left: [f32; 128] = [0.0; 128]
+    let right: [f32; 128] = [0.0; 128]
+    let events: [f32; 256] = [0.0; 256]
+    let total: u32 = 0
+    for _ in 0..200 { total += render_quietly(mut e, mut left, mut right, mut events) }
+    assert total > 10
+}

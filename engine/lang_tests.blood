@@ -1,0 +1,64 @@
+namespace engine
+
+fn rejects(source: str, code: i32, line: u32, column: u32) -> bool {
+    match try parse(std.bytes.of_str(source)) {
+        .Ok(_) => false
+        .Err(e) => e == SyntaxError { code, line, column }
+    }
+}
+
+test "the program from the brief becomes two timed loops" {
+    let p = parse(std.bytes.of_str("loop drums\n  sample kick\n  sleep 0.5\n  sample hat\n  sleep 0.5\n\nloop bass\n  play c2\n  sleep 1\n"))?
+    assert p.tempo == 120.0 && p.loops.len() == 2
+    assert p.loops[0].ticks == TICKS_PER_BEAT && p.loops[1].ticks == TICKS_PER_BEAT
+    assert p.loops[0].events[0] == Event { tick: 0, ticks: 4800, kind: KICK, velocity: 1.0 }
+    assert p.loops[0].events[1] == Event { tick: 4800, ticks: 4800, kind: HAT, velocity: 1.0 }
+    assert p.loops[1].events[0] == Event { tick: 0, ticks: 9600, kind: BASS, midi: 36 }
+}
+
+test "notes, accidentals and chords map to MIDI and to a voice" {
+    let p = parse(std.bytes.of_str("loop a\n  play c4 eb4 f#4 bb3 b3\n  sleep 1/3\n  synth pluck\n  play c2\n  sleep 1/3\n"))?
+    let e = p.loops[0].events
+    assert e[0].midi == 60 && e[1].midi == 63 && e[2].midi == 66 && e[3].midi == 58 && e[4].midi == 59
+    assert e[0].kind == LEAD && e[0].ticks == 3200
+    assert e[5].kind == PLUCK && e[5].midi == 36 && e[5].tick == 3200
+}
+
+test "comments, blank lines, tabs, CRLF and a missing final newline are fine" {
+    let p = parse(std.bytes.of_str("# hello\r\ntempo 140 # fast\r\n\r\nloop x # name\r\n\tsample clap 0.5 # soft\r\n\tsleep 2"))?
+    assert p.tempo == 140.0 && p.loops[0].events[0].velocity == 0.5 && p.loops[0].events[0].variant == 1
+}
+
+test "an empty program is silence" {
+    assert parse(std.bytes.of_str(""))?.loops.len() == 0
+}
+
+test "each error names its line and column" {
+    assert rejects("lop drums", UNKNOWN_WORD, 1, 1)
+    assert rejects("\n  play c2", OUTSIDE_LOOP, 2, 3)
+    assert rejects("play c2", OUTSIDE_LOOP, 1, 1)
+    assert rejects("loop", LOOP_NAME, 1, 5)
+    assert rejects("loop a\n  ply c2", UNKNOWN_COMMAND, 2, 3)
+    assert rejects("loop a\n  sleep x", NOT_A_NUMBER, 2, 9)
+    assert rejects("loop a\n  sleep 1.2.3", NOT_A_NUMBER, 2, 9)
+    assert rejects("loop a\n  sleep 1/0", NOT_A_NUMBER, 2, 9)
+    assert rejects("loop a\n  sleep -1", NOT_A_NUMBER, 2, 9)
+    assert rejects("loop a\n  sleep 0", SLEEP_RANGE, 2, 9)
+    assert rejects("loop a\n  sleep 65", SLEEP_RANGE, 2, 9)
+    assert rejects("loop a\n  sample cat\n  sleep 1", UNKNOWN_SAMPLE, 2, 10)
+    assert rejects("loop a\n  play h2\n  sleep 1", UNKNOWN_NOTE, 2, 8)
+    assert rejects("loop a\n  play c2 c9\n  sleep 1", UNKNOWN_NOTE, 2, 11)
+    assert rejects("loop a\n  play\n  sleep 1", NO_NOTE, 2, 7)
+    assert rejects("loop a\n  synth moog\n  sleep 1", UNKNOWN_SYNTH, 2, 9)
+    assert rejects("loop a\n  play c2\nloop b\n  sleep 1", NEVER_SLEEPS, 1, 1)
+    assert rejects("loop b\n  sleep 1\nloop a\n  play c2", NEVER_SLEEPS, 3, 1)
+    assert rejects("tempo 400", TEMPO_RANGE, 1, 7)
+    assert rejects("loop a\n  sleep 1 2", EXTRA_TEXT, 2, 11)
+    assert rejects("loop a\n  sample kick 2\n  sleep 1", GAIN_RANGE, 2, 15)
+    assert rejects("loop a\n  sleep 1\nloop a\n  sleep 1", DUPLICATE_LOOP, 3, 6)
+    assert rejects("loop a\n  play c2 c2 c2 c2 c2 c2 c2\n  sleep 1", CHORD_TOO_BIG, 2, 26)
+}
+
+test "every error code has its own message" {
+    for code in 1i32..20i32 { assert error_text(code) != "unknown error" }
+}

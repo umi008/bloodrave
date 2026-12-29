@@ -1,0 +1,214 @@
+/// Sound sources and mix. Everything is allocated in `Voices.new`; triggering and stepping never allocate.
+/// The `audio` package runs at a fixed 48 kHz, and so does BLOODRAVE.
+namespace engine
+
+pub const RATE: f64 = 48000.0
+const PLUCKS: u64 = 8
+const LEADS: u64 = 10
+const GATE_RATIO: f64 = 0.92
+/// `ReeseBass.update_quantum` wants to run every 64 frames.
+const QUANTUM: u64 = 64
+
+/// A sine whose pitch falls from `start_hz` to `end_hz`, with an exponential decay.
+@derive(Copy)
+priv struct Body {
+    phase: f32 = 0.0
+    sweep: f32 = 0.0
+    sweep_c: f32 = 0.999
+    end_hz: f32 = 48.0
+    span_hz: f32 = 0.0
+    amp: f32 = 0.0
+    amp_c: f32 = 0.999
+    /// Fades in a retrigger and what was sounding out, so neither clicks.
+    last: f32 = 0.0
+    tail: f32 = 0.0
+}
+
+priv fn decay(seconds: f32) -> f32 { audio.fast_exp(-1.0 / (seconds * 48000.0)) }
+
+priv fn Body.hit(mut b: Body, start_hz: f32, end_hz: f32, sweep_s: f32, decay_s: f32, velocity: f32) {
+    b.tail = b.last
+    b.phase = 0.0
+    b.sweep = 1.0
+    b.sweep_c = decay(sweep_s)
+    b.end_hz = end_hz
+    b.span_hz = start_hz - end_hz
+    b.amp = velocity
+    b.amp_c = decay(decay_s)
+}
+
+priv fn Body.step(mut b: Body) -> f32 {
+    if b.amp < 0.0001 && b.tail.abs() < 0.0001 {
+        b.amp = 0.0
+        b.last = 0.0
+        return 0.0
+    }
+    b.phase = audio.wrap01(b.phase + (b.end_hz + b.span_hz * b.sweep) / 48000.0)
+    b.sweep *= b.sweep_c
+    b.amp *= b.amp_c
+    b.tail *= 0.985
+    b.last = audio.fast_sin01(b.phase) * b.amp + b.tail
+    b.last
+}
+
+pub struct Voices {
+    priv rack: audio.HybridDrumRack
+    priv clips: Vec<audio.Buffer>
+    priv onsets: Vec<u64>
+    priv kick: Body = Body {}
+    priv click: f32 = 0.0
+    priv snare: Body = Body {}
+    priv snap: f32 = 0.0
+    priv snap_c: f32 = 0.999
+    priv snap_filter: audio.CytomicSvf
+    priv bass: audio.ReeseBass
+    priv leads: Vec<LeadVoice>
+    priv plucks: Vec<audio.PluckVoice>
+    priv reverb: audio.HouseholderFdnReverb
+    priv duck: audio.SidechainDucker
+    priv rng: u64 = 0x5EED
+    priv quantum: u64 = 0
+    priv levels: [f32; 4] = [0.0; 4]
+}
+
+pub fn Voices.new() -> Voices {
+    let bass = audio.ReeseBass.new()
+    bass.set_tone(audio.ReeseTone { cutoff_hz: 340.0, resonance: 0.42, grit: 0.45, reese_mix: 0.62, sub_mix: 0.9, env_amt: 1.7 })
+    Voices {
+        rack: audio.HybridDrumRack.new()
+        clips: []
+        onsets: []
+        snap_filter: audio.CytomicSvf.new(1900.0, 0.7)
+        bass
+        leads: Vec.filled(LEADS, LeadVoice.new())
+        plucks: audio.new_pluck_pool(PLUCKS)
+        reverb: audio.HouseholderFdnReverb.new(1.7, 14.0, 0.45)
+        duck: audio.SidechainDucker.new(7.0)
+    }
+}
+
+/// `hold` is the time until the loop's next sleep ends, in frames.
+pub fn Voices.trigger(mut v: Voices, e: Event, hold: f64) {
+    let vel = e.velocity
+    let gate = std.f64.max(hold * GATE_RATIO, 480.0).to_u64()
+    let hz = audio.midi_to_hz(e.midi.to_f32())
+    v.rng += 1
+    match e.kind {
+        0 => {
+            v.kick.hit(185.0, 47.0, 0.028, 0.17, vel)
+            v.click = vel
+            v.duck.trigger_kick(vel)
+            v.levels[0] = std.f32.max(v.levels[0], std.f32.min(vel, 1.0))
+        }
+        1 => {
+            if e.variant == 1 {
+                v.drum(.Clap, vel, 1.0)
+            } else {
+                v.snare.hit(310.0, 182.0, 0.014, 0.055, vel)
+                v.snap = vel
+                v.snap_c = decay(0.062)
+            }
+        }
+        2 => {
+            v.drum(.ClosedHat, vel, 1.2)
+            v.levels[2] = std.f32.max(v.levels[2], std.f32.min(vel, 1.0) * 0.8)
+        }
+        3 => {
+            v.drum(.OpenHat, vel, 1.0)
+            v.levels[2] = std.f32.max(v.levels[2], std.f32.min(vel, 1.0))
+        }
+        4 => v.drum(.Rim, vel, 0.25)
+        5 => v.bass.trigger(hz, vel, gate, 0.0, 2.0, 90.0, 0.0)
+        6 => {
+            let i = pick_lead(v.leads)
+            v.leads[i].trigger(hz, vel, gate)
+        }
+        _ => {
+            let i = audio.pick_pluck_voice(v.plucks)
+            let pan = if e.midi % 2 == 0 { -0.3 } else { 0.3 }
+            v.plucks[i].trigger(hz, vel, pan, 0.25, 0.18, 0.75, 0.5, v.rng)
+        }
+    }
+}
+
+/// `trim` balances the rack's pads against the other voices.
+priv fn Voices.drum(mut v: Voices, role: audio.PadRole, vel: f32, trim: f32) {
+    v.rack.trigger(role, v.clips, v.onsets, vel * trim, 0.0, .None, 0.3, 0.6, 0.6, 0.5, v.rng)
+}
+
+/// The first free voice, or the oldest.
+priv fn pick_lead(leads: [LeadVoice]) -> u64 {
+    let best: u64 = 0
+    for i in 0..LEADS {
+        if !leads[i].active { return i }
+        if leads[i].age > leads[best].age { best = i }
+    }
+    best
+}
+
+/// Releases held notes; tails ring out.
+pub fn Voices.release(mut v: Voices) {
+    v.bass.release()
+    for i in 0..LEADS { v.leads[i].release() }
+}
+
+pub fn Voices.levels(v: Voices) -> [f32; 4] { v.levels }
+
+priv fn follow(level: f32, x: f32) -> f32 {
+    let a = x.abs()
+    if a > level { level + (a - level) * 0.02 } else { level * 0.99985 }
+}
+
+pub fn Voices.step(mut v: Voices) -> (f32, f32) {
+    if v.quantum == 0 { v.bass.update_quantum() }
+    let flush = v.quantum == 0
+    v.quantum = (v.quantum + 1) % QUANTUM
+
+    let noise = audio.rng_bipolar(mut v.rng)
+    let kick = audio.tanh7(v.kick.step() * 2.1) * 0.78 + noise * v.click * 0.16
+    v.click *= 0.985
+    let snap = v.snap_filter.step(.HighPass, noise * v.snap)
+    v.snap = if v.snap < 0.0001 { 0.0 } else { v.snap * v.snap_c }
+    let snare = v.snare.step() * 0.42 + snap * 0.40
+    if flush { v.snap_filter.flush_denorm() }
+
+    let drums = v.rack.step(v.clips, flush)
+    let bass = v.bass.step()
+    let lead_l: f32 = 0.0
+    let lead_r: f32 = 0.0
+    for i in 0..LEADS {
+        let x = v.leads[i].step()
+        lead_l += x.0
+        lead_r += x.1
+    }
+    let pluck_l: f32 = 0.0
+    let pluck_r: f32 = 0.0
+    for i in 0..PLUCKS {
+        let p = v.plucks[i].step()
+        pluck_l += p.0
+        pluck_r += p.1
+    }
+    let mel_l = lead_l + pluck_l * 0.45
+    let mel_r = lead_r + pluck_r * 0.45
+
+    let wet = v.reverb.step(drums.2 + snare * 0.22 + mel_l * 0.24, drums.3 + snare * 0.22 + mel_r * 0.24, flush)
+    let pumped = v.duck.step(bass.0 * 0.62 + mel_l + wet.0 * 0.7, bass.1 * 0.62 + mel_r + wet.1 * 0.7)
+
+    v.levels[0] *= 0.99988
+    v.levels[1] = follow(v.levels[1], bass.0)
+    v.levels[2] *= 0.9997
+    v.levels[3] = follow(v.levels[3], mel_l)
+
+    let l = kick + snare + drums.0 * 1.7 + pumped.0
+    let r = kick + snare + drums.1 * 1.7 + pumped.1
+    (limit(l * 0.8), limit(r * 0.8))
+}
+
+/// Transparent below 0.6, then bends smoothly and never reaches 1.
+pub fn limit(x: f32) -> f32 {
+    let a = x.abs()
+    if a <= 0.6 { return x }
+    let over = a - 0.6
+    let y = 0.6 + 0.39 * over / (over + 0.39)
+    if x < 0.0 { -y } else { y }
+}

@@ -1,0 +1,163 @@
+/// Sample-accurate scheduler. Loops repeat independently, and each keeps the phase it would have had
+/// since play started, so an edit never shifts the loops that did not change.
+namespace engine
+
+@derive(Copy)
+priv struct Cursor {
+    /// Tick where this repetition started.
+    cycle: u64 = 0
+    next: u64 = 0
+}
+
+pub struct Engine {
+    priv voices: Voices
+    priv program: Program
+    priv pending: Program
+    priv has_pending: bool = false
+    priv fresh: bool = false
+    priv playing: bool = false
+    priv cursors: [Cursor; 16] = [Cursor {}; 16]
+    /// Frames since play, and the exact point where the current tempo started.
+    priv clock: u64 = 0
+    priv anchor_tick: u64 = 0
+    priv anchor_frame: f64 = 0.0
+    priv next_bar: u64 = 0
+}
+
+pub fn Engine.new() -> Engine {
+    Engine { voices: Voices.new(), program: Program { loops: [] }, pending: Program { loops: [] } }
+}
+
+/// Applies `src` now when stopped, or on the next bar when playing. A program with an error changes nothing.
+pub fn Engine.load(mut e: Engine, src: [u8]) fails { SyntaxError } {
+    let program = parse(src)?
+    if e.playing {
+        e.pending = program
+        e.has_pending = true
+    } else {
+        e.program = program
+        e.has_pending = false
+        e.fresh = true
+    }
+}
+
+pub fn Engine.play(mut e: Engine) {
+    if e.playing { return }
+    e.playing = true
+    e.clock = 0
+    e.anchor_tick = 0
+    e.anchor_frame = 0.0
+    e.next_bar = 0
+    e.seek(0)
+}
+
+pub fn Engine.stop(mut e: Engine) {
+    if !e.playing { return }
+    e.playing = false
+    if e.has_pending { e.swap() }
+    e.voices.release()
+}
+
+pub fn Engine.levels(e: Engine) -> [f32; 4] { e.voices.levels() }
+
+priv fn Engine.swap(mut e: Engine) {
+    e.program = std.mem.replace(mut e.pending, Program { loops: [] })
+    e.has_pending = false
+    e.fresh = true
+}
+
+/// Points every loop at its first event at or after `tick`.
+priv fn Engine.seek(mut e: Engine, tick: u64) {
+    for i in 0..e.program.loops.len() {
+        let length = e.program.loops[i].ticks
+        let phase = tick % length
+        let count = e.program.loops[i].events.len()
+        let next: u64 = 0
+        while next < count && e.program.loops[i].events[next].tick < phase { next += 1 }
+        let cycle = tick - phase
+        e.cursors[i] = if next == count { Cursor { cycle: cycle + length } } else { Cursor { cycle, next } }
+    }
+}
+
+priv fn Engine.frames_per_tick(e: Engine) -> f64 {
+    RATE * 60.0 / (e.program.tempo * TICKS_PER_BEAT.to_f64())
+}
+
+priv fn Engine.exact_frame(e: Engine, tick: u64) -> f64 {
+    e.anchor_frame + (tick - e.anchor_tick).to_f64() * e.frames_per_tick()
+}
+
+priv fn Engine.frame_of(e: Engine, tick: u64) -> u64 { std.f64.round(e.exact_frame(tick)).to_u64() }
+
+priv fn report(mut events: [f32], mut count: u64, kind: u32, offset: u64, midi: u32, velocity: f32) {
+    let at = count * 4
+    if at + 4 > events.len() { return }
+    events[at] = kind.to_f32()
+    events[at + 1] = offset.to_f32()
+    events[at + 2] = midi.to_f32()
+    events[at + 3] = velocity
+    count += 1
+}
+
+/// Starts everything due at the current frame and returns the frame of the next event.
+priv fn Engine.fire(mut e: Engine, offset: u64, mut events: [f32], mut count: u64) -> u64 {
+    if e.frame_of(e.next_bar) <= e.clock {
+        let bar = e.next_bar
+        if e.has_pending {
+            // The new tempo starts at the exact bar line, before rounding to a frame.
+            let start = e.exact_frame(bar)
+            e.swap()
+            e.anchor_tick = bar
+            e.anchor_frame = start
+            e.seek(bar)
+        }
+        report(mut events, mut count, BAR, offset, 0, if e.fresh { 1.0 } else { 0.0 })
+        e.fresh = false
+        e.next_bar = bar + TICKS_PER_BAR
+    }
+    let soonest = e.frame_of(e.next_bar)
+    let per_tick = e.frames_per_tick()
+    for i in 0..e.program.loops.len() {
+        let total = e.program.loops[i].events.len()
+        if total == 0 { continue }
+        loop {
+            let c = e.cursors[i]
+            let event = e.program.loops[i].events[c.next]
+            let due = e.frame_of(c.cycle + event.tick)
+            if due > e.clock {
+                if due < soonest { soonest = due }
+                break
+            }
+            e.voices.trigger(event, event.ticks.to_f64() * per_tick)
+            report(mut events, mut count, event.kind, offset, event.midi, event.velocity)
+            e.cursors[i] = if c.next + 1 == total {
+                Cursor { cycle: c.cycle + e.program.loops[i].ticks }
+            } else {
+                Cursor { cycle: c.cycle, next: c.next + 1 }
+            }
+        }
+    }
+    soonest
+}
+
+/// Fills both channels and writes `kind, offset, midi, velocity` per event. Returns the event count.
+pub fn Engine.render(mut e: Engine, mut left: [f32], mut right: [f32], mut events: [f32]) -> u32 {
+    let n = std.num.min<u64>(left.len(), right.len())
+    let count: u64 = 0
+    let at: u64 = 0
+    while at < n {
+        let end = n
+        if e.playing {
+            let next = e.fire(at, mut events, mut count)
+            end = std.num.min<u64>(n, at + (next - e.clock))
+            e.clock += end - at
+        }
+        for i in at..end {
+            let out = e.voices.step()
+            left[i] = out.0
+            right[i] = out.1
+        }
+        at = end
+    }
+    count.to_u32()
+}
