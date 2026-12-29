@@ -36,8 +36,13 @@ test('round trips a long program under the size limit', async () => {
 test('accepts output of exactly 64 KiB and rejects one byte more', async () => {
   const exact = 'a'.repeat(MAX_BYTES)
   assert.equal(await decodeProgram(await encodeProgram(exact)), exact)
-  const over = 'a'.repeat(MAX_BYTES + 1)
-  assert.equal(await decodeProgram(await encodeProgram(over)), null)
+  const over = await deflate(new TextEncoder().encode('a'.repeat(MAX_BYTES + 1)))
+  assert.equal(await decodeProgram(`v1.${base64url(over)}`), null)
+})
+
+test('sharing refuses a program over 64 KiB, counted in bytes', async () => {
+  await assert.rejects(encodeProgram('a'.repeat(MAX_BYTES + 1)), { name: 'RangeError', message: /64 KiB/ })
+  await assert.rejects(encodeProgram('ñ'.repeat(MAX_BYTES / 2 + 1)), /64 KiB/)
 })
 
 test('rejects non-string input', async () => {

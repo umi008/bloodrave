@@ -298,6 +298,49 @@ loop drip            # five beats against four
 `,
   },
   {
+    id: 'step-by-step',
+    name: 'Step by step',
+    group: 'Originals',
+    source: `# x hits, o hits softly, . waits. Each step is 1/4 beat.
+tempo 132
+
+loop kick
+  beat kick x...x...x...x.o.
+
+loop clap
+  beat clap ....x.......x..o
+
+loop hats
+  beat hat o.xoo.xoo.xoo.xo
+
+loop rim
+  beat rim ...o..o. 1/2     # steps can be longer
+
+loop bass
+  synth bass
+  sleep 0.5
+  play a1
+  sleep 0.5
+  play a1
+  sleep 0.25
+  play c2
+  sleep 0.75
+  play g1
+  sleep 2
+
+loop lead
+  synth pluck
+  play a4 e5
+  sleep 1.5
+  play g4
+  sleep 1.5
+  play c5
+  sleep 1
+  play e4 b4
+  sleep 4
+`,
+  },
+  {
     id: 'mountain-king',
     name: 'In the Hall of the Mountain King',
     group: 'Classics',

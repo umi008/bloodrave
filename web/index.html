@@ -37,7 +37,15 @@
       <input id="link" readonly>
       <button id="link-close" type="button">Close</button>
     </div>
-    <p id="status" role="status" aria-live="polite" data-state="stopped">Stopped</p>
+    <div class="tools">
+      <div id="loops" role="group" aria-label="Loops"></div>
+      <button id="record" type="button" disabled hidden>Record</button>
+    </div>
+    <div class="now">
+      <p id="status" role="status" aria-live="polite" data-state="stopped">Stopped</p>
+      <button id="restore" type="button" hidden>Restore my draft</button>
+      <span id="beats" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+    </div>
     <div class="transport">
       <button id="play" type="button" disabled>Play</button>
       <select id="examples" aria-label="Load an example" disabled><option value="">Examples</option></select>

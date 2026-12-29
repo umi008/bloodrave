@@ -6,6 +6,10 @@ const PROCESSOR_NAME = 'bloodrave'
 const PROCESSOR_URL = new URL('./processor.js', import.meta.url)
 const WASM_URL = new URL('../bloodrave.wasm', import.meta.url)
 const KIND_BAR = 8
+// Note notifications only move visuals. The busiest example makes about 22 a
+// second; this allows 128, counted in quarter seconds of audio time.
+const NOTE_WINDOW = 0.25
+const NOTES_PER_WINDOW = 32
 
 const encoder = new TextEncoder()
 const decoder = new TextDecoder()
@@ -27,6 +31,9 @@ export class AudioClient extends EventTarget {
   #sequence = 0
   #pending = new Map()
   #timers = new Set()
+  #capture = null
+  #window = null
+  #notes = 0
 
   constructor(env = {}) {
     super()
@@ -54,7 +61,8 @@ export class AudioClient extends EventTarget {
     await this.#boot
   }
 
-  async load(source) {
+  /** muted: bit i silences the i-th loop in source order. */
+  async load(source, muted = 0) {
     if (this.#fatal) throw this.#fatal
     await this.start()
     if (this.#fatal) throw this.#fatal
@@ -63,8 +71,18 @@ export class AudioClient extends EventTarget {
     const bytes = encoder.encode(String(source))
     return new Promise((resolve, reject) => {
       this.#pending.set(id, { resolve, reject })
-      this.#node.port.postMessage({ type: 'load', id, bytes }, [bytes.buffer])
+      this.#node.port.postMessage({ type: 'load', id, bytes, muted }, [bytes.buffer])
     })
+  }
+
+  /** A MediaStream of what is played, for recording. Null before start. */
+  captureStream() {
+    if (!this.#node) return null
+    if (!this.#capture) {
+      this.#capture = this.#context.createMediaStreamDestination()
+      this.#node.connect(this.#capture)
+    }
+    return this.#capture.stream
   }
 
   play() {
@@ -140,6 +158,14 @@ export class AudioClient extends EventTarget {
   // The worklet reports the frame time; the sound reaches the speakers
   // outputLatency later, so the notification waits for that moment.
   #schedule(item) {
+    if (item.kind !== KIND_BAR) {
+      const window = Math.floor(item.time / NOTE_WINDOW)
+      if (window !== this.#window) {
+        this.#window = window
+        this.#notes = 0
+      }
+      if (++this.#notes > NOTES_PER_WINDOW) return
+    }
     const context = this.#context
     const delayMs = Math.max(0, (item.time - context.currentTime + (context.outputLatency ?? 0)) * 1000)
     const timer = this.#env.setTimeout(() => {
@@ -156,6 +182,7 @@ export class AudioClient extends EventTarget {
   #clearTimers() {
     for (const timer of this.#timers) this.#env.clearTimeout(timer)
     this.#timers.clear()
+    this.#window = null
   }
 
   #die(error) {

@@ -45,15 +45,20 @@ loop melody
 | Word | Values |
 |---|---|
 | `sample` | `kick` `snare` `clap` `hat` `open` `rim` |
+| `beat` | a sample and a pattern, like `beat kick x...x.o.`: `x` hits, `o` hits softly, `.` waits. Steps last 1/4 beat unless you add a length, like `1/2` |
 | `synth` | `bass` `lead` `pluck` |
 | `play` | notes from `c0` to `b7`, with `#` or `b` |
-| `sleep` | beats; every loop must sleep |
+| `sleep` | beats; every loop needs a `sleep` or a `beat` |
 
-Edits land on the next bar. If a line has a mistake, the page points to it and the last good version keeps playing.
+Edits land on the next bar, and four dots count towards it. If a line has a mistake, the page points to it and the last good version keeps playing.
 
-The page opens with 13 programs to start from: six originals and seven public-domain classics, such as Korobeiniki, Für Elise and the Toccata in D minor.
+The page opens with 14 programs to start from: seven originals and seven public-domain classics, such as Korobeiniki, Für Elise and the Toccata in D minor.
 
-**Share** puts the whole program in the link. No server stores it.
+**Share** puts the whole program in the link. No server stores it. If you edit a shared program, your own is kept and **Restore my draft** brings it back.
+
+**Record** saves up to 60 seconds of blood, code and sound as an MP4 (1280×720, H.264 and AAC), ready to attach to a post. Browsers that cannot write MP4 save WebM.
+
+Click a loop's name under the editor to mute it. Mutes are not part of the link.
 
 | Sound | What the blood does |
 |---|---|
@@ -62,6 +67,7 @@ The page opens with 13 programs to start from: six originals and seven public-do
 | Hats | Fine droplets |
 | Bass | The surface swells and ripples |
 | Lead, pluck | Threads stretch and snap |
+| Pointer and typing | It ripples, and a press splashes |
 | Silence | It sets and goes still |
 
 ## Development

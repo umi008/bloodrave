@@ -287,3 +287,53 @@ test('levels are dispatched with their four values', async () => {
     Math.fround(0.4),
   ])
 })
+
+const tick = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+test('load sends the mute mask, 0 by default', async () => {
+  const { client } = setup()
+  await client.start()
+  client.load('a')
+  await tick()
+  assert.equal(port().last('load').muted, 0)
+  client.load('a', 5)
+  await tick()
+  assert.equal(port().last('load').muted, 5)
+})
+
+test('captureStream is null before start, then one lazy stream of the output', async () => {
+  const { client } = setup()
+  assert.equal(client.captureStream(), null)
+  await client.start()
+  let made = 0
+  context().createMediaStreamDestination = () => ({ stream: { id: ++made } })
+  const linked = []
+  node().connect = (to) => linked.push(to)
+  assert.equal(made, 0)
+  assert.equal(client.captureStream(), client.captureStream())
+  assert.equal(made, 1)
+  assert.equal(linked.length, 1)
+})
+
+test('note notifications and their timers are capped per second; bars always pass', async () => {
+  const { client, events } = setup()
+  await client.start()
+  client.play()
+  const items = []
+  for (let i = 0; i < 4000; i++) items.push({ time: i / 4000, kind: 6, midi: 60, velocity: 1 })
+  items.push({ time: 0.999, kind: 8, midi: 0, velocity: 1 })
+  port().deliver({ type: 'events', items })
+  assert.ok(env.timers.length <= 129, `timers: ${env.timers.length}`)
+  env.runTimers()
+  const notes = events.filter((e) => e.type === 'note').length
+  assert.ok(notes >= 100 && notes <= 128, `notes: ${notes}`)
+  assert.equal(events.filter((e) => e.type === 'bar').length, 1)
+})
+
+test('a musical chord burst is not thinned', async () => {
+  const { client } = setup()
+  await client.start()
+  client.play()
+  port().deliver({ type: 'events', items: Array.from({ length: 24 }, () => ({ time: 1, kind: 6, midi: 60, velocity: 1 })) })
+  assert.equal(env.timers.length, 24)
+})

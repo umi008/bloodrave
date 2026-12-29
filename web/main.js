@@ -1,7 +1,7 @@
-import { createEditor } from './editor.js'
+import { createDrafts, createEditor } from './editor.js'
 import { examples } from './examples.js'
+import { loopNames, muteMask, tempoOf } from './loops.js'
 
-const DRAFT = 'bloodrave.draft'
 const APPLY_DELAY = 300
 const BAR = 8
 const $ = id => document.getElementById(id)
@@ -12,6 +12,17 @@ const picker = $('examples')
 const shareButton = $('share')
 const linkPanel = $('link-panel')
 const linkField = $('link')
+const restoreButton = $('restore')
+const recordButton = $('record')
+const loopRow = $('loops')
+const beats = [...$('beats').children]
+const muted = new Set()   // loop names; kept out of the link and the draft
+// Reading `localStorage` itself can throw when storage is blocked.
+const drafts = createDrafts({
+  getItem: key => localStorage.getItem(key),
+  setItem: (key, value) => localStorage.setItem(key, value),
+  removeItem: key => localStorage.removeItem(key),
+})
 
 let audio = null
 let visuals = null
@@ -22,6 +33,10 @@ let starting = false
 let pending = false
 let problem = null      // the rejected program's message, or null
 let sent = null         // last source the engine accepted
+let sentMask = 0        // and the mute mask that went with it
+let recorder = null
+let tempo = 120
+let beatTimers = []
 let request = 0         // newest load wins
 let timer = 0
 
@@ -62,12 +77,14 @@ function reject({ line, column, message }) {
 async function load() {
   clearTimeout(timer)
   const source = editor.value
+  const mask = muteMask(loopNames(source), muted)
   const mine = ++request
-  const result = await audio.load(source)
+  const result = await audio.load(source, mask)
   if (mine !== request) return false
   if (result.ok) {
-    if (playing && source !== sent) pending = true
+    if (playing && (source !== sent || mask !== sentMask)) pending = true
     sent = source
+    sentMask = mask
     problem = null
     editor.markError(null)
   } else reject(result)
@@ -88,7 +105,10 @@ async function play() {
     if (starting && await load() && starting) {
       audio.play()
       playing = true
+      tempo = tempoOf(sent)
       visuals?.setPlaying(true)
+      // A loop was muted or unmuted while starting.
+      if (muteMask(loopNames(editor.value), muted) !== sentMask) run()
     }
   } catch (error) {
     console.warn(error)
@@ -101,6 +121,8 @@ async function play() {
 function stop() {
   clearTimeout(timer)
   starting = false
+  recorder?.stop()
+  countBeats(0)
   if (playing) audio.stop()
   playing = pending = false
   visuals?.setPlaying(false)
@@ -118,16 +140,61 @@ async function run() {
   }
 }
 
-function saveDraft(source) {
-  try { localStorage.setItem(DRAFT, source) } catch { /* private mode or full: keep going */ }
+// Fill the four dots from a bar line, one per beat.
+function countBeats(filled) {
+  beatTimers.forEach(clearTimeout)
+  beatTimers = []
+  const fill = count => beats.forEach((dot, i) => dot.classList.toggle('on', i < count))
+  fill(filled)
+  if (!filled) return
+  for (let beat = 2; beat <= beats.length; beat++) {
+    beatTimers.push(setTimeout(fill, (beat - 1) * 60000 / tempo, beat))
+  }
 }
 
-function readDraft() {
-  try { return localStorage.getItem(DRAFT) } catch { return null }
+function showLoops() {
+  const names = [...new Set(loopNames(editor.value))]
+  const shown = [...loopRow.children].map(button => button.dataset.loop)
+  if (names.join(' ') !== shown.join(' ')) {
+    const focused = loopRow.contains(document.activeElement) ? document.activeElement.dataset.loop : null
+    loopRow.replaceChildren(...names.map(name => {
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.dataset.loop = button.textContent = name
+      button.setAttribute('aria-label', `Mute ${name}`)
+      return button
+    }))
+    ;[...loopRow.children].find(button => button.dataset.loop === focused)?.focus()
+  }
+  for (const button of loopRow.children) button.setAttribute('aria-pressed', muted.has(button.dataset.loop))
+}
+
+// Apply a mute now, even when the edited program does not parse.
+async function remix() {
+  if (!playing) return
+  await run()
+  if (!playing || !problem || !sent) return
+  const mask = muteMask(loopNames(sent), muted)
+  if ((await audio.load(sent, mask)).ok && mask !== sentMask) {
+    sentMask = mask
+    pending = true
+    show()
+  }
+}
+
+const showRestore = () => { restoreButton.hidden = drafts.restorable(editor.value) === null }
+
+function touch(x, y, strength) {
+  const box = $('visuals').getBoundingClientRect()
+  if (box.width && box.height) visuals?.touch?.((x - box.left) / box.width, (y - box.top) / box.height, strength)
 }
 
 function changed(source) {
-  saveDraft(source)
+  drafts.save(source)
+  showRestore()
+  showLoops()
+  const { x, y } = editor.caret()
+  touch(x, y, 0.4)
   dropLinkNotices()
   // Once edited, the address no longer describes this program, so a reload must take the draft.
   if (location.hash) history.replaceState(null, '', location.pathname + location.search)
@@ -150,6 +217,9 @@ const editor = createEditor({
 
 function replaceProgram(source, options) {
   editor.set(source, options)
+  muted.clear()
+  showLoops()
+  showRestore()
   problem = null
   show()
   if (playing) run()
@@ -160,9 +230,9 @@ async function fromAddress() {
   if (!fragment) return null
   const source = await share?.decodeProgram(fragment).catch(() => null)
   if (source == null) {
-    notice(share ? 'That link is broken, so here is the default program.' : 'Links cannot be read right now.', 'about-link')
-  }
-  return source ?? examples[0].source
+    notice(share ? 'That link is broken, so your program was left as it was.' : 'Links cannot be read right now.', 'about-link')
+  } else drafts.shared(source)
+  return source ?? null
 }
 
 let labelTimer = 0
@@ -193,8 +263,47 @@ async function copyLink() {
 playButton.addEventListener('click', () => (playing || starting ? stop() : play()))
 shareButton.addEventListener('click', () => copyLink().catch(error => {
   console.warn(error)
-  notice('The link could not be made.')
+  dropLinkNotices()
+  notice(error.name === 'RangeError' ? error.message : 'The link could not be made.', 'about-link')
 }))
+restoreButton.addEventListener('click', () => {
+  const source = drafts.restore()
+  if (source === null) return
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search)
+  replaceProgram(source, { undoable: matchMedia('(pointer: fine)').matches })
+  $('code').focus({ preventScroll: true })
+})
+loopRow.addEventListener('click', event => {
+  const name = event.target.closest('button')?.dataset.loop
+  if (!name) return
+  if (!muted.delete(name)) muted.add(name)
+  showLoops()
+  remix().catch(error => console.warn(error))
+})
+recordButton.addEventListener('click', async () => {
+  if (recorder.recording) return recorder.stop()
+  recordButton.disabled = true
+  try {
+    if (!playing) await play()
+    if (playing) {
+      recordButton.textContent = 'Get ready'
+      await recorder.prepare()
+    }
+    if (playing) await recorder.start()
+  } catch (error) {
+    console.warn(error)
+    notice('The clip could not be recorded.')
+  }
+  if (!recorder.recording) recordButton.textContent = 'Record'
+  recordButton.disabled = false
+})
+let touched = 0
+addEventListener('pointermove', event => {
+  if (event.timeStamp - touched < 40) return
+  touched = event.timeStamp
+  touch(event.clientX, event.clientY, 0.25)
+}, { passive: true })
+addEventListener('pointerdown', event => touch(event.clientX, event.clientY, 0.8), { passive: true })
 $('link-close').addEventListener('click', () => {
   linkPanel.hidden = true
   shareButton.focus()
@@ -215,7 +324,8 @@ picker.addEventListener('change', () => {
   if (!example) return
   // Keep undo on keyboard devices; on touch, focusing would pop up the keyboard.
   replaceProgram(example.source, { undoable: matchMedia('(pointer: fine)').matches })
-  saveDraft(example.source)
+  drafts.save(example.source)
+  showRestore()
   if (location.hash) history.replaceState(null, '', location.pathname + location.search)
 })
 
@@ -242,11 +352,12 @@ async function boot() {
     if (message) notice(message)
     return null
   })
-  const [shareModule, audioModule, visualsModule, logoModule] = await Promise.all([
+  const [shareModule, audioModule, visualsModule, logoModule, recorderModule] = await Promise.all([
     optional('./share.js', 'Sharing is not available right now.'),
     optional('./audio/client.js', 'Audio could not load. You can still edit and share.'),
     optional('./visuals/index.js', 'Visuals could not load. Sound and editing still work.'),
     optional('./visuals/logo.js'),
+    optional('./recorder.js'),
   ])
   share = shareModule
 
@@ -279,19 +390,44 @@ async function boot() {
   })
   audio?.addEventListener('fatal', ({ detail }) => {
     playing = pending = false
+    recorder?.stop()
+    countBeats(0)
     visuals?.setPlaying(false)
     notice(`The audio engine stopped: ${detail.message}. Reload to start it again.`)
     show()
   })
   audio?.addEventListener('bar', ({ detail }) => {
     visuals?.event(BAR, detail.applied ? 1 : 0, 0)
+    if (detail.applied) tempo = tempoOf(sent)
+    countBeats(1)
     if (!detail.applied) return
     pending = false
     show()
   })
 
-  editor.set(await fromAddress() ?? readDraft() ?? examples[0].source)
-  for (const control of [playButton, shareButton, picker]) control.disabled = false
+  const linked = await fromAddress()
+  editor.set(linked ?? drafts.read() ?? examples[0].source)
+  showLoops()
+  showRestore()
+
+  recorder = audio && recorderModule?.createRecorder({
+    visuals: () => visuals,
+    source: $('visuals'),
+    audio: () => audio,
+    program: () => ({ value: editor.value, firstLine: editor.firstLine }),
+    onState({ recording, seconds, extension }) {
+      recordButton.textContent = recording ? `Stop clip 0:${String(seconds).padStart(2, '0')}` : 'Record'
+      recordButton.classList.toggle('recording', recording)
+      const said = recording ? 'Recording' : 'Clip saved'
+      if ($('said').textContent !== said) $('said').textContent = said
+      if (recording && seconds === 0 && extension === 'webm') {
+        notice('This browser can only record WebM, which X may not accept.', 'about-link')
+      }
+    },
+  })
+  recordButton.hidden = !recorder?.supported
+
+  for (const control of [playButton, shareButton, picker, recordButton]) control.disabled = false
   show()
 }
 

@@ -1,8 +1,10 @@
 // Code editor: a textarea over a highlight layer. The text helpers are pure;
 // only createEditor touches the DOM.
-const KEYWORDS = new Set(['tempo', 'loop', 'play', 'sleep', 'sample', 'synth'])
+const KEYWORDS = new Set(['tempo', 'loop', 'play', 'sleep', 'sample', 'synth', 'beat'])
 const SOUNDS = new Set(['kick', 'snare', 'clap', 'hat', 'open', 'rim', 'bass', 'lead', 'pluck'])
 const UNIT = '  '
+const OVERSCAN = 10
+const HITS = { x: 'hit', o: 'soft', '.': 'rest' }
 
 /** Split one line into {type, text} tokens whose texts rebuild the line. */
 export function tokenize(line) {
@@ -10,20 +12,27 @@ export function tokenize(line) {
   const parts = line.match(/\s+|\S+/g) ?? []
   let previous = ''
   let offset = 0
+  let first = ''
+  let word = 0
   for (const text of parts) {
     if (/^\s/.test(text)) tokens.push({ type: 'space', text })
     else if (text.startsWith('#')) {
       tokens.push({ type: 'comment', text: line.slice(offset) })
       break
+    } else if (first === 'beat' && word === 2 && /^[xo.]+$/.test(text)) {
+      for (const [run] of text.matchAll(/x+|o+|\.+/g)) tokens.push({ type: HITS[run[0]], text: run })
+      word++
     } else {
       let type = 'text'
       if (previous === 'loop') type = 'name'
       else if (KEYWORDS.has(text)) type = 'keyword'
       else if (SOUNDS.has(text)) type = 'sound'
       else if (/^[a-g][#b]?[0-7]$/.test(text)) type = 'note'
-      else if (/^\d+(\.\d+)?$/.test(text)) type = 'number'
+      else if (/^\d+(\.\d+)?(\/\d+)?$/.test(text)) type = 'number'
       tokens.push({ type, text })
       previous = text
+      first ||= text
+      word++
     }
     offset += text.length
   }
@@ -71,14 +80,72 @@ export function newline(value, start, end) {
   return { from: start, to: end, text, selStart: caret, selEnd: caret }
 }
 
+// The visitor's program in storage. A link's program only takes the draft's place
+// once it is edited, and the draft it replaces is kept until it is restored.
+export function createDrafts(storage, key = 'bloodrave.draft') {
+  const backup = 'bloodrave.backup'
+  let linked = false
+  // Private mode or a full disk: keep going without storage.
+  const get = name => { try { return storage.getItem(name) } catch { return null } }
+  const set = (name, value) => { try { storage.setItem(name, value); return true } catch { return false } }
+  const kept = () => get(backup) ?? (linked ? get(key) : null)
+
+  return {
+    read: () => get(key),
+    /** A link's program is now in the editor. */
+    shared(source) { linked = get(key) !== source },
+    /** The draft itself is in the editor. */
+    own() { linked = false },
+    save(source) {
+      const draft = get(key)
+      if (linked && get(backup) === null && draft !== null && draft !== source && !set(backup, draft)) return
+      linked = false
+      set(key, source)
+    },
+    /** The text "Restore my draft" would bring back, or null when there is none. */
+    restorable(current) {
+      const text = kept()
+      return text === current ? null : text
+    },
+    restore() {
+      const text = kept()
+      if (text !== null && set(key, text)) {
+        linked = false
+        try { storage.removeItem(backup) } catch { /* kept, offered again */ }
+      }
+      return text
+    },
+  }
+}
+
 export function createEditor({ textarea, highlight, gutter, onInput }) {
   let errorLine = null
+  let lines = ['']
+  let from = 0
+  let to = 0
+
+  const lineHeight = () => parseFloat(getComputedStyle(textarea).lineHeight) || 22
+  const firstLine = height => Math.min(lines.length - 1, Math.max(0, Math.floor(textarea.scrollTop / height)))
+
+  // Only the lines near the viewport exist in the DOM, so a huge program types like a small one.
+  function range(height) {
+    const first = firstLine(height)
+    return [Math.max(0, first - OVERSCAN), Math.min(lines.length, first + Math.ceil(textarea.clientHeight / height) + OVERSCAN)]
+  }
 
   function render() {
-    const lines = textarea.value.split('\n')
-    highlight.replaceChildren(...lines.map((line, i) => {
+    lines = textarea.value.split('\n')
+    // Room for the longest number, so the gutter does not change width while scrolling.
+    gutter.style.minWidth = `calc(${String(lines.length).length}ch + 8px)`
+    draw()
+  }
+
+  function draw() {
+    const height = lineHeight()
+    ;[from, to] = range(height)
+    highlight.replaceChildren(...lines.slice(from, to).map((line, i) => {
       const row = document.createElement('div')
-      row.className = i + 1 === errorLine ? 'row bad' : 'row'
+      row.className = from + i + 1 === errorLine ? 'row bad' : 'row'
       for (const { type, text } of tokenize(line)) {
         if (type === 'space') row.append(text)
         else {
@@ -90,18 +157,26 @@ export function createEditor({ textarea, highlight, gutter, onInput }) {
       }
       return row
     }))
-    gutter.replaceChildren(...lines.map((_, i) => {
+    gutter.replaceChildren(...lines.slice(from, to).map((_, i) => {
       const number = document.createElement('div')
-      number.className = i + 1 === errorLine ? 'row bad' : 'row'
-      number.textContent = i + 1
+      number.className = from + i + 1 === errorLine ? 'row bad' : 'row'
+      number.textContent = from + i + 1
       return number
     }))
-    sync()
+    place(height)
+  }
+
+  function place(height) {
+    const y = from * height - textarea.scrollTop
+    highlight.style.transform = `translate(${-textarea.scrollLeft}px, ${y}px)`
+    gutter.style.transform = `translateY(${y}px)`
   }
 
   function sync() {
-    highlight.style.transform = `translate(${-textarea.scrollLeft}px, ${-textarea.scrollTop}px)`
-    gutter.style.transform = `translateY(${-textarea.scrollTop}px)`
+    const height = lineHeight()
+    const [a, b] = range(height)
+    if (a !== from || b !== to) draw()
+    else place(height)
   }
 
   // execCommand is deprecated but is still the only way to keep native undo.
@@ -123,6 +198,7 @@ export function createEditor({ textarea, highlight, gutter, onInput }) {
     onInput(textarea.value)
   })
   textarea.addEventListener('scroll', sync)
+  if (globalThis.ResizeObserver) new ResizeObserver(sync).observe(textarea)
   textarea.addEventListener('keydown', event => {
     if (event.isComposing || event.ctrlKey || event.metaKey || event.altKey) return
     const { value, selectionStart: start, selectionEnd: end } = textarea
@@ -139,6 +215,19 @@ export function createEditor({ textarea, highlight, gutter, onInput }) {
 
   return {
     get value() { return textarea.value },
+    get firstLine() { return firstLine(lineHeight()) },
+    /** Roughly where the caret is on screen, in client pixels. */
+    caret() {
+      const { value, selectionEnd, scrollLeft, scrollTop } = textarea
+      let line = 0
+      for (let at = value.indexOf('\n'); at !== -1 && at < selectionEnd; at = value.indexOf('\n', at + 1)) line++
+      const column = selectionEnd - pos0(value, selectionEnd)
+      const style = getComputedStyle(textarea)
+      const box = textarea.getBoundingClientRect()
+      const x = box.left + parseFloat(style.paddingLeft) + column * parseFloat(style.fontSize) * 0.6 - scrollLeft
+      const y = box.top + parseFloat(style.paddingTop) + (line + 0.5) * lineHeight() - scrollTop
+      return { x: Math.min(box.right, Math.max(box.left, x)), y: Math.min(box.bottom, Math.max(box.top, y)) }
+    },
     /** Replace the program without firing onInput. With undoable, Ctrl+Z brings the old one back. */
     set(value, { undoable = false } = {}) {
       let done = false

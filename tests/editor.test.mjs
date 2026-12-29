@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { tokenize, indent, outdent, newline } from '../web/editor.js'
+import { tokenize, indent, outdent, newline, createEditor, createDrafts } from '../web/editor.js'
 
 const kinds = line => tokenize(line).filter(t => t.type !== 'space').map(t => [t.type, t.text])
 const apply = (value, e) => value.slice(0, e.from) + e.text + value.slice(e.to)
@@ -59,4 +59,91 @@ test('enter keeps indentation and indents after a loop line', () => {
     assert.equal(apply(value, e), want)
     assert.equal(e.selStart, want.length)
   }
+})
+
+test('beat is a keyword and its pattern is coloured by hit, soft hit and rest', () => {
+  assert.deepEqual(kinds('  beat kick x..xo. 1/8'), [
+    ['keyword', 'beat'], ['sound', 'kick'], ['hit', 'x'], ['rest', '..'], ['hit', 'x'], ['soft', 'o'], ['rest', '.'], ['number', '1/8'],
+  ])
+  assert.equal(tokenize('beat hat x.o  # y').map(t => t.text).join(''), 'beat hat x.o  # y')
+  assert.deepEqual(kinds('loop xo'), [['keyword', 'loop'], ['name', 'xo']])
+})
+
+function fakeEditor() {
+  const node = () => ({
+    children: [], style: {}, listeners: {},
+    append(...items) { this.children.push(...items) },
+    replaceChildren(...items) { this.children = items },
+    addEventListener(type, fn) { this.listeners[type] = fn },
+  })
+  globalThis.document = { createElement: node }
+  globalThis.getComputedStyle = () => ({ lineHeight: '20px', fontSize: '10px', paddingTop: '8px', paddingLeft: '8px' })
+  const textarea = Object.assign(node(), { value: '', scrollTop: 0, scrollLeft: 0, clientHeight: 400, setSelectionRange() {} })
+  const highlight = node()
+  const gutter = node()
+  const editor = createEditor({ textarea, highlight, gutter, onInput() {} })
+  return { editor, textarea, highlight, gutter }
+}
+
+test('only the visible lines are drawn, with their right numbers, however long the program', () => {
+  const { editor, textarea, highlight, gutter } = fakeEditor()
+  editor.set('sleep 1\n'.repeat(65535) + 'sleep 2')
+  assert.ok(highlight.children.length < 60)
+  assert.equal(gutter.children[0].textContent, 1)
+  textarea.scrollTop = 20 * 30000
+  textarea.listeners.scroll()
+  assert.equal(editor.firstLine, 30000)
+  assert.ok(gutter.children.some(row => row.textContent === 30001))
+  assert.ok(gutter.children.length < 60)
+  editor.markError(30002)
+  assert.equal(gutter.children.find(row => row.textContent === 30002).className, 'row bad')
+})
+
+test('a short program is drawn whole', () => {
+  const { editor, highlight } = fakeEditor()
+  editor.set('a\nb\nc')
+  assert.equal(highlight.children.length, 3)
+})
+
+function store(initial = {}) {
+  const map = new Map(Object.entries(initial))
+  return { map, getItem: k => map.get(k) ?? null, setItem: (k, v) => map.set(k, v), removeItem: k => map.delete(k) }
+}
+
+test('editing a shared program keeps the own draft, across reloads and a second link', () => {
+  const storage = store({ 'bloodrave.draft': 'mine' })
+  let drafts = createDrafts(storage)
+  drafts.shared()
+  assert.equal(drafts.restorable('link A'), 'mine')
+  drafts.save('link A!')
+  assert.equal(drafts.read(), 'link A!')
+  drafts = createDrafts(storage)
+  assert.equal(drafts.restorable('link A!'), 'mine')
+  drafts.shared()
+  drafts.save('link B!')
+  assert.equal(drafts.restorable('link B!'), 'mine')
+  assert.equal(drafts.restore(), 'mine')
+  assert.equal(drafts.read(), 'mine')
+  assert.equal(drafts.restorable('mine'), null)
+})
+
+test('a link that is only looked at does not freeze an old draft as the backup', () => {
+  const drafts = createDrafts(store({ 'bloodrave.draft': 'old' }))
+  drafts.shared()
+  drafts.own()
+  drafts.save('newer')
+  drafts.shared()
+  drafts.save('link!')
+  assert.equal(drafts.restorable('link!'), 'newer')
+})
+
+test('nothing to restore without an own draft, and broken storage is survived', () => {
+  const drafts = createDrafts(store())
+  drafts.shared()
+  drafts.save('x')
+  assert.equal(drafts.restorable('x'), null)
+  const broken = createDrafts({ getItem() { throw 1 }, setItem() { throw 1 }, removeItem() { throw 1 } })
+  broken.shared()
+  broken.save('x')
+  assert.equal(broken.restorable('y'), null)
 })

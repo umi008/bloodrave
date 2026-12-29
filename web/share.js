@@ -8,6 +8,7 @@ const CHUNK = 0x8000
 
 export async function encodeProgram(source) {
   const bytes = new TextEncoder().encode(String(source))
+  if (bytes.length > MAX_BYTES) throw new RangeError('This program is over 64 KiB, too long to share as a link.')
   const stream = new Blob([bytes]).stream().pipeThrough(new CompressionStream('deflate-raw'))
   const compressed = new Uint8Array(await new Response(stream).arrayBuffer())
   return PREFIX + toBase64Url(compressed)

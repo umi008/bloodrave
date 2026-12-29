@@ -4,7 +4,7 @@ import { examples } from '../web/examples.js'
 import { renderProgram } from '../scripts/render-wav.mjs'
 
 const NOTE = '[a-g][#b]?[0-7]'
-const STATEMENT = new RegExp(`^(sample (kick|snare|clap|hat|open|rim)( (0(\\.\\d+)?|1(\\.[0-5]\\d*)?))?|sleep \\d+(\\.\\d+)?|synth (bass|lead|pluck)|play ${NOTE}( ${NOTE})*)$`)
+const STATEMENT = new RegExp(`^(sample (kick|snare|clap|hat|open|rim)( (0(\\.\\d+)?|1(\\.[0-5]\\d*)?))?|beat (kick|snare|clap|hat|open|rim) [xo.]+( \\d+(/\\d+)?)?|sleep \\d+(\\.\\d+)?|synth (bass|lead|pluck)|play ${NOTE}( ${NOTE})*)$`)
 
 test('examples have unique ids and names, and a group', () => {
   for (const key of ['id', 'name']) assert.equal(new Set(examples.map(e => e[key])).size, examples.length)
@@ -29,6 +29,7 @@ test('every example uses only the documented language', () => {
         assert.ok(slept !== null, `${id}: statement outside a loop`)
         assert.match(line.trim(), STATEMENT, id)
         if (line.trim().startsWith('sleep')) slept += Number(line.trim().slice(6))
+        if (line.trim().startsWith('beat')) slept += 1
       }
     }
     close()
