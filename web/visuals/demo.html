@@ -1,0 +1,86 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>BLOODRAVE visuals demo (silent)</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #030001; }
+  #pool { position: fixed; inset: 0; width: 100%; height: 100%; display: block; }
+  #logo { position: fixed; left: 2vw; top: 2vh; width: min(520px, 90vw); aspect-ratio: 4.5; }
+</style>
+<canvas id="pool"></canvas>
+<canvas id="logo"></canvas>
+<script type="module">
+// Fake 120 BPM beat. ?only=kick|bass|hat|melody|snare|silence  ?t=<seconds> freezes a deterministic frame.
+const params = new URLSearchParams(location.search);
+const only = params.get('only');
+const frozen = params.has('t') ? Number(params.get('t')) : null;
+
+let clock = 0;
+let queue = [];
+const realRaf = window.requestAnimationFrame.bind(window);
+if (frozen !== null) {
+  performance.now = () => clock;
+  window.requestAnimationFrame = (fn) => queue.push(fn);
+  window.cancelAnimationFrame = () => {};
+}
+
+const { createVisuals } = await import('./index.js');
+const { createLogo } = await import('./logo.js');
+const visuals = createVisuals(document.getElementById('pool'));
+const logo = createLogo(document.getElementById('logo'));
+visuals.setPlaying(only !== 'silence');
+
+// One bar of sixteen steps: [kind, step, midi]
+const pattern = [];
+for (const s of [0, 4, 8, 12]) pattern.push([0, s, 0]);
+for (const s of [4, 12]) pattern.push([1, s, 0]);
+for (let s = 2; s < 16; s += 2) pattern.push([2, s, 0]);
+for (const [s, m] of [[0, 36], [6, 36], [10, 39]]) pattern.push([5, s, m]);
+for (const [s, m] of [[0, 60], [3, 67], [6, 72], [8, 75], [11, 79], [14, 65]]) pattern.push([6, s, m]);
+const groups = { kick: [0], snare: [1, 4], hat: [2, 3], bass: [5], melody: [6, 7], silence: [] };
+const active = only ? pattern.filter(([k]) => (groups[only] ?? []).includes(k)) : pattern;
+
+const STEP = 0.125;
+let done = -1;
+let env = [0, 0, 0, 0];
+function beat(seconds, dt) {
+  env = env.map((v) => v * Math.exp(-dt * 6));
+  for (let n = Math.floor(seconds / STEP); done < n;) {
+    done++;
+    for (const [kind, step, midi] of active) {
+      if (step !== done % 16) continue;
+      visuals.event(kind, 1, midi);
+      logo.event(kind, 1);
+      env[kind === 0 ? 0 : kind === 5 ? 1 : kind < 5 ? 2 : 3] = 1;
+    }
+  }
+  const sent = [env[0], only && only !== 'bass' ? 0 : only === 'bass' ? 0.9 : env[1], env[2], env[3]];
+  visuals.levels(only === 'silence' ? [0, 0, 0, 0] : sent);
+  logo.levels(sent);
+}
+
+if (frozen !== null) {
+  const dt = 1 / 60;
+  for (let i = 0; i <= Math.round(frozen * 60); i++) {
+    clock = i * dt * 1000 + 1;
+    beat(i * dt, dt);
+    const run = queue;
+    queue = [];
+    for (const fn of run) fn(clock);
+  }
+  realRaf(() => { document.body.dataset.ready = '1'; });
+} else {
+  const start = performance.now();
+  let last = start;
+  const tick = () => {
+    const now = performance.now();
+    beat((now - start) / 1000, (now - last) / 1000);
+    last = now;
+    realRaf(tick);
+  };
+  tick();
+  document.body.dataset.ready = '1';
+  window.__demo = { visuals, logo };
+}
+</script>
