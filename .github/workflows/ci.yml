@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # The tests only need Node and the compiled engine, so nothing is installed.
+      - run: node --test tests/*.test.mjs
+
+  deploy:
+    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.pages.outputs.page_url }}
+    concurrency:
+      group: pages
+    steps:
+      - uses: actions/checkout@v7
+      # The compiled engine must travel with its license notices.
+      - run: cp LICENSE THIRD-PARTY-NOTICES.md web/
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: web
+      - id: pages
+        uses: actions/deploy-pages@v5
