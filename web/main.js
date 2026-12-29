@@ -18,6 +18,7 @@ const recordButton = $('record')
 const loopRow = $('loops')
 const beats = [...$('beats').children]
 const muted = new Set()   // loop names; kept out of the link and the draft
+let mixed = false         // the mutes were set by hand for the program that is playing
 // Reading `localStorage` itself can throw when storage is blocked.
 const drafts = createDrafts({
   getItem: key => localStorage.getItem(key),
@@ -75,7 +76,7 @@ function reject({ line, column, message }) {
 /** Send the editor's program to the engine. Resolves true when it was accepted. */
 async function load() {
   clearTimeout(timer)
-  const result = await session.submit(editor.value, muted, () => playing)
+  const result = await session.submit(editor.value, muted, () => playing && mixed)
   if (!result) return false
   if (result.ok) {
     problem = null
@@ -200,6 +201,7 @@ const editor = createEditor({
 function replaceProgram(source, options) {
   editor.set(source, options)
   muted.clear()
+  mixed = false
   showLoops()
   showRestore()
   problem = null
@@ -259,6 +261,7 @@ loopRow.addEventListener('click', event => {
   const name = event.target.closest('button')?.dataset.loop
   if (!name) return
   if (!muted.delete(name)) muted.add(name)
+  mixed = true
   showLoops()
   if (playing) run()
 })

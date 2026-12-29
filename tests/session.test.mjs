@@ -86,7 +86,16 @@ test('a program accepted just before a broken edit is the one a later mute appli
   assert.deepEqual(fake.playing, [NEW, 0b1])
 })
 
-test('nothing is sent for a rejected program when stopped', async () => {
+test('a change is still announced when the same program is sent twice before the answer', async () => {
+  const { fake, session } = await playingOld()
+  const first = session.submit(NEW, new Set())
+  const second = session.submit(NEW, new Set())
+  await fake.answer()
+  assert.equal(await first, null)
+  assert.deepEqual(await second, { ok: true, changed: true })
+})
+
+test('nothing is sent for a rejected program unless it is wanted', async () => {
   const { fake, session } = await playingOld()
   const before = fake.sends
   const bad = session.submit('broken', new Set(['b']), () => false)
