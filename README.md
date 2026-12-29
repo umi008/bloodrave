@@ -4,13 +4,13 @@ A live-coding music instrument in the browser. Type a few loops, hear them, and 
 
 The audio engine is written in [Blood](https://blood-lang.org), compiled to WebAssembly, and runs inside an AudioWorklet.
 
-**[Play it in your browser](https://umi008.github.io/bloodrave/)** · [Watch the 20-second film](docs/promo.mp4) · [![CI](https://github.com/umi008/bloodrave/actions/workflows/ci.yml/badge.svg)](https://github.com/umi008/bloodrave/actions/workflows/ci.yml)
+**[Play it in your browser](https://bloodrave.umi008.dev/)** · [Watch the 20-second film](docs/promo.mp4) · [![CI](https://github.com/umi008/bloodrave/actions/workflows/ci.yml/badge.svg)](https://github.com/umi008/bloodrave/actions/workflows/ci.yml)
 
-[![BLOODRAVE playing: red liquid splashes beside the code, settles when the drums are muted and bursts when they return](docs/preview.webp)](https://umi008.github.io/bloodrave/)
+[![BLOODRAVE playing: red liquid splashes beside the code, settles when the drums are muted and bursts when they return](docs/preview.webp)](https://bloodrave.umi008.dev/)
 
 ## Try it
 
-[Open the page](https://umi008.github.io/bloodrave/), turn the sound on and press **Ctrl+Enter**. Change a number while it plays.
+[Open the page](https://bloodrave.umi008.dev/), turn the sound on and press **Ctrl+Enter**. Change a number while it plays.
 
 You need a browser with WebGL2 and AudioWorklet. Checked in Chrome on Windows; other browsers are untested.
 

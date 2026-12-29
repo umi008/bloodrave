@@ -178,7 +178,7 @@ export const shots = [
       { sheet: 3, sheetTop: mix(-0.55, 1.1, s.k * 1.1), light: 0.5 },
     ].slice(0, s.k < 1.1 ? 2 : 1),
     over: (c, s) => {
-      const url = 'umi008.github.io/bloodrave', n = Math.floor(clamp((s.k - 1.5) * 18, 0, url.length))
+      const url = 'bloodrave.umi008.dev', n = Math.floor(clamp((s.k - 1.5) * 18, 0, url.length))
       c.font = "500 60px 'Martian Mono'"
       c.fontStretch = 'semi-condensed'
       c.textBaseline = 'middle'

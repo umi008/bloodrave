@@ -5,7 +5,7 @@
   "license": "MIT",
   "type": "module",
   "description": "A live-coding music instrument in the browser. The engine is written in Blood.",
-  "homepage": "https://umi008.github.io/bloodrave/",
+  "homepage": "https://bloodrave.umi008.dev/",
   "repository": "github:umi008/bloodrave",
   "bugs": "https://github.com/umi008/bloodrave/issues",
   "engines": { "node": ">=22" },
