@@ -8,6 +8,7 @@ The soundtrack is made in BLOODRAVE and muxed afterwards. [Watch it](../docs/pro
 | `bloodrave.blood` | The film |
 | `render.sh` | Renders `out/picture.mp4` inside WSL Debian; resumable |
 | `build.sh` | Muxes `out/picture.mp4` and `music.wav` into `out/bloodrave.mp4` |
+| `cut/` | The [social cut](#social-cut), rendered with the app's own liquid |
 | `bloodshot-wsl-gpu.patch` | Lets Bloodshot use the GPU under WSL2 |
 | `bloodshot-ffmpeg7.patch` | Lets Bloodshot v0.1.0 build against FFmpeg 7.1 (Debian 13) |
 
@@ -62,3 +63,22 @@ Airborne blood is a set of closed-form particle paths, so any frame can be rende
 Each frame sums the particles into a density grid and meshes the surface where they merge.
 The pool is a damped wave simulation stepped from the start of the film. Bloodshot's Linux
 tracer deforms only very small meshes, so every frame's surfaces are baked as static meshes.
+
+## Social cut
+
+A 23 s, 1920x1080, 60 fps edit at 150 BPM. Chrome steps the app's liquid one frame at a time, so
+the render is exact however long a frame takes. Words are distance fields shaded as the same
+liquid. It needs Chrome and ffmpeg with `h264_nvenc`, and takes about a minute on an RTX 4060 Ti.
+
+```sh
+mkdir -p video/out/cut/film
+node video/cut/music.mjs video/out/cut/music.wav video/out/cut/events.json
+pnpm dev                       # in another terminal, for the next line
+node video/cut/capture.mjs     # records the real app playing
+ffmpeg -i video/out/bloodrave.mp4 -q:v 2 video/out/cut/film/%04d.jpg
+node video/cut/render.mjs video/out/cut/post.mp4
+```
+
+`--from BEAT --to BEAT` renders a part, and `render.mjs sheet.png --stills 0,1.2 --columns 4`
+renders single beats. The edit is the `shots` list in `cut/shots.js`. Keep cuts between bright
+and dark shots apart: flashes must stay at three per second or fewer.
