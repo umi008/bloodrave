@@ -173,3 +173,43 @@ test "rendering without an edit never allocates" {
     for _ in 0..200 { total += render_quietly(mut e, mut left, mut right, mut events) }
     assert total > 10
 }
+
+test "a sound after the last sleep survives a swap on the bar" {
+    let e = Engine.new()
+    let source = std.bytes.of_str("loop a\n  sleep 1\n  sample kick\n")
+    e.load(source)?
+    e.play()
+    let heard: Vec<Heard> = []
+    let out: Vec<f32> = []
+    run(mut e, 0, 72064, mut heard, mut out)
+    e.load(source)?
+    run(mut e, 72064, 72064, mut heard, mut out)
+    assert frames_of(heard, KICK) == [24000, 48000, 72000, 96000, 120000, 144000]
+}
+
+test "a full event buffer still reports the bar" {
+    let e = Engine.new()
+    e.load(std.bytes.of_str("loop a\n  sample kick\n  sleep 8\n"))?
+    e.play()
+    let left: Vec<f32> = Vec.filled(96128, 0.0)
+    let right: Vec<f32> = Vec.filled(96128, 0.0)
+    let events: [f32; 8] = [0.0; 8]
+    assert e.render(mut left, mut right, mut events) == 2
+    assert events[4].to_u32() == BAR && events[5].to_u64() == 96000
+}
+
+test "a muted loop is silent, keeps its length and changes on the next bar" {
+    let e = Engine.new()
+    let source = std.bytes.of_str("loop a\n  sample kick\n  sleep 1\nloop b\n  sample hat\n  sleep 3\n")
+    e.load_muted(source, 2)?
+    e.play()
+    let heard: Vec<Heard> = []
+    let out: Vec<f32> = []
+    run(mut e, 0, 48000, mut heard, mut out)
+    e.load_muted(source, 1)?
+    run(mut e, 48000, 192000, mut heard, mut out)
+    assert frames_of(heard, KICK) == [0, 24000, 48000, 72000]
+    // Loop b kept its place while muted: beats 6 and 9.
+    assert frames_of(heard, HAT) == [144000, 216000]
+    assert match try e.load_muted(std.bytes.of_str("loop a\n  sleep oops"), 1) { .Ok(_) => false, .Err(_) => true }
+}

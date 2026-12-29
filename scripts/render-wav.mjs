@@ -15,11 +15,11 @@ export async function createEngine() {
   return {
     play: () => e.br_play(h),
     stop: () => e.br_stop(h),
-    load(source) {
+    load(source, muted = 0) {
       const src = new TextEncoder().encode(source)
       const p = alloc(src.length || 1)
       new Uint8Array(e.memory.buffer, p, src.length).set(src)
-      const code = e.br_load(h, p, src.length, err, 2)
+      const code = e.br_load(h, muted, p, src.length, err, 2)
       e.blood_free(p, src.length || 1)
       const [line, column] = new Int32Array(e.memory.buffer, err, 2)
       return code === 0 ? { ok: true } : { ok: false, code, line, column }
@@ -41,7 +41,7 @@ export async function renderProgram(parts, seconds) {
   const queue = [...parts], events = []
   for (let b = 0; b < blocks; b++) {
     while (queue.length && queue[0].at * RATE <= b * 128) {
-      const result = engine.load(queue.shift().source)
+      const result = engine.load(queue[0].source, queue.shift().muted)
       if (!result.ok) throw new Error(`error ${result.code} at ${result.line}:${result.column}`)
       if (b === 0) engine.play()
     }

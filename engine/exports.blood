@@ -22,8 +22,8 @@ pub fn export_stop(h: u64) {
 }
 
 @export("br_load")
-pub fn export_load(h: u64, src: [u8], mut err: [i32]) -> i32 {
-    let loaded = std.hot.with_box_mut<Engine, Result<(), SyntaxError>>(h) { e => try e.load(src) }
+pub fn export_load(h: u64, muted: u32, src: [u8], mut err: [i32]) -> i32 {
+    let loaded = std.hot.with_box_mut<Engine, Result<(), SyntaxError>>(h) { e => try e.load_muted(src, muted) }
     match loaded {
         .Ok(_) => 0
         .Err(problem) => {

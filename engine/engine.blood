@@ -29,8 +29,14 @@ pub fn Engine.new() -> Engine {
 }
 
 /// Applies `src` now when stopped, or on the next bar when playing. A program with an error changes nothing.
-pub fn Engine.load(mut e: Engine, src: [u8]) fails { SyntaxError } {
+pub fn Engine.load(mut e: Engine, src: [u8]) fails { SyntaxError } { e.load_muted(src, 0)? }
+
+/// `load` with bit i of `muted` silencing the i-th loop. A muted loop keeps its length.
+pub fn Engine.load_muted(mut e: Engine, src: [u8], muted: u32) fails { SyntaxError } {
     let program = parse(src)?
+    for i in 0..program.loops.len() {
+        if (muted >> i.to_u32()) & 1 == 1 { program.loops[i].events.clear() }
+    }
     if e.playing {
         e.pending = program
         e.has_pending = true
@@ -73,8 +79,13 @@ priv fn Engine.seek(mut e: Engine, tick: u64) {
         let phase = tick % length
         let count = e.program.loops[i].events.len()
         let next: u64 = 0
-        while next < count && e.program.loops[i].events[next].tick < phase { next += 1 }
         let cycle = tick - phase
+        // A sound after the last sleep is due exactly where the previous repetition ends.
+        if phase == 0 && tick >= length && count > 0 && e.program.loops[i].events[count - 1].tick == length {
+            phase = length
+            cycle = tick - length
+        }
+        while next < count && e.program.loops[i].events[next].tick < phase { next += 1 }
         e.cursors[i] = if next == count { Cursor { cycle: cycle + length } } else { Cursor { cycle, next } }
     }
 }
@@ -91,7 +102,9 @@ priv fn Engine.frame_of(e: Engine, tick: u64) -> u64 { std.f64.round(e.exact_fra
 
 priv fn report(mut events: [f32], mut count: u64, kind: u32, offset: u64, midi: u32, velocity: f32) {
     let at = count * 4
-    if at + 4 > events.len() { return }
+    // The last slot is kept for the bar.
+    let room: u64 = if kind == BAR { 4 } else { 8 }
+    if at + room > events.len() { return }
     events[at] = kind.to_f32()
     events[at + 1] = offset.to_f32()
     events[at + 2] = midi.to_f32()

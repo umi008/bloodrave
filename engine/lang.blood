@@ -43,13 +43,15 @@ pub const GAIN_RANGE: i32 = 16
 pub const DUPLICATE_LOOP: i32 = 17
 pub const CHORD_TOO_BIG: i32 = 18
 pub const SOURCE_TOO_LONG: i32 = 19
+pub const NO_PATTERN: i32 = 20
+pub const BAD_PATTERN: i32 = 21
 
 pub fn error_text(code: i32) -> str {
     match code {
         1 => "expected tempo or loop"
         2 => "this line needs a loop above it"
         3 => "a loop needs one name"
-        4 => "expected play, sleep, sample or synth"
+        4 => "expected play, sleep, sample, beat or synth"
         5 => "expected a number"
         6 => "sleep goes from 1/32 to 64 beats"
         7 => "unknown sample: use kick, snare, clap, hat, open or rim"
@@ -65,6 +67,8 @@ pub fn error_text(code: i32) -> str {
         17 => "another loop has this name"
         18 => "a chord has up to 6 notes"
         19 => "the program is too long"
+        20 => "beat needs a pattern, like x..x"
+        21 => "a pattern has only x, o and ."
         _ => "unknown error"
     }
 }
@@ -202,8 +206,49 @@ priv fn note(src: [u8], w: Word) -> Option<u32> {
     .Some((12 + (octave - '0').to_i32() * 12 + pitch).to_u32())
 }
 
-priv fn error(code: i32, line: u32, line_start: u64, at: u64) -> SyntaxError {
-    SyntaxError { code, line, column: (at - line_start).to_u32() + 1 }
+/// The column counts characters, so UTF-8 continuation bytes are skipped.
+priv fn error(src: [u8], code: i32, line: u32, line_start: u64, at: u64) -> SyntaxError {
+    let column: u32 = 1
+    for i in line_start..at {
+        if src[i] & 0xC0 != 0x80 { column += 1 }
+    }
+    SyntaxError { code, line, column }
+}
+
+priv fn sample(src: [u8], w: Word, tick: u64) -> Option<Event> {
+    let event = if is(src, w, "kick") {
+        Event { tick, kind: KICK }
+    } else if is(src, w, "snare") {
+        Event { tick, kind: SNARE }
+    } else if is(src, w, "clap") {
+        Event { tick, kind: SNARE, variant: 1 }
+    } else if is(src, w, "hat") {
+        Event { tick, kind: HAT }
+    } else if is(src, w, "open") {
+        Event { tick, kind: OPEN_HAT }
+    } else if is(src, w, "rim") {
+        Event { tick, kind: RIM }
+    } else {
+        return .None
+    }
+    event.velocity = 1.0
+    .Some(event)
+}
+
+/// Reads a length in beats as ticks. The error is the code to report at `w`.
+priv fn duration(src: [u8], w: Word) -> Result<u64, i32> {
+    let .Some(beats) = number(src, w) else { return .Err(NOT_A_NUMBER) }
+    if beats > MAX_SLEEP_BEATS { return .Err(SLEEP_RANGE) }
+    let ticks = std.f64.round(beats * TICKS_PER_BEAT.to_f64()).to_u64()
+    if ticks < MIN_SLEEP { return .Err(SLEEP_RANGE) }
+    .Ok(ticks)
+}
+
+/// Advances the loop's time. Sounds since `from` are held until here.
+priv fn sleep(mut l: Loop, from: u64, ticks: u64) -> u64 {
+    for i in from..l.events.len() { l.events[i].ticks = ticks }
+    l.ticks += ticks
+    l.events.len()
 }
 
 pub fn parse(src: [u8]) -> Program fails { SyntaxError } {
@@ -234,18 +279,18 @@ pub fn parse(src: [u8]) -> Program fails { SyntaxError } {
                 fail SyntaxError { code: NEVER_SLEEPS, line: header_line, column: header_column }
             }
             if is(src, head, "tempo") {
-                if n < 2 { fail error(NOT_A_NUMBER, line, start, head.end) }
-                let .Some(bpm) = number(src, words[1]) else { fail error(NOT_A_NUMBER, line, start, words[1].start) }
-                if bpm < 40.0 || bpm > 240.0 { fail error(TEMPO_RANGE, line, start, words[1].start) }
-                if n > 2 { fail error(EXTRA_TEXT, line, start, words[2].start) }
+                if n < 2 { fail error(src, NOT_A_NUMBER, line, start, head.end) }
+                let .Some(bpm) = number(src, words[1]) else { fail error(src, NOT_A_NUMBER, line, start, words[1].start) }
+                if bpm < 40.0 || bpm > 240.0 { fail error(src, TEMPO_RANGE, line, start, words[1].start) }
+                if n > 2 { fail error(src, EXTRA_TEXT, line, start, words[2].start) }
                 program.tempo = bpm
             } else if is(src, head, "loop") {
-                if n < 2 { fail error(LOOP_NAME, line, start, head.end) }
-                if n > 2 { fail error(EXTRA_TEXT, line, start, words[2].start) }
+                if n < 2 { fail error(src, LOOP_NAME, line, start, head.end) }
+                if n > 2 { fail error(src, EXTRA_TEXT, line, start, words[2].start) }
                 for name in names {
-                    if same(src, name, words[1]) { fail error(DUPLICATE_LOOP, line, start, words[1].start) }
+                    if same(src, name, words[1]) { fail error(src, DUPLICATE_LOOP, line, start, words[1].start) }
                 }
-                if program.loops.len() == MAX_LOOPS { fail error(TOO_MANY_LOOPS, line, start, head.start) }
+                if program.loops.len() == MAX_LOOPS { fail error(src, TOO_MANY_LOOPS, line, start, head.start) }
                 names.push(words[1])
                 program.loops.push(Loop { events: [] })
                 header_line = line
@@ -253,70 +298,73 @@ pub fn parse(src: [u8]) -> Program fails { SyntaxError } {
                 open_from = 0
                 synth = 0
             } else {
-                let command = is(src, head, "play") || is(src, head, "sleep") || is(src, head, "sample") || is(src, head, "synth")
-                fail error(if command { OUTSIDE_LOOP } else { UNKNOWN_WORD }, line, start, head.start)
+                let command = is(src, head, "play") || is(src, head, "sleep") || is(src, head, "sample") || is(src, head, "beat") || is(src, head, "synth")
+                fail error(src, if command { OUTSIDE_LOOP } else { UNKNOWN_WORD }, line, start, head.start)
             }
             continue
         }
-        if program.loops.len() == 0 { fail error(OUTSIDE_LOOP, line, start, head.start) }
+        if program.loops.len() == 0 { fail error(src, OUTSIDE_LOOP, line, start, head.start) }
         let li = program.loops.len() - 1
         let now = program.loops[li].ticks
         if is(src, head, "sleep") {
-            if n < 2 { fail error(NOT_A_NUMBER, line, start, head.end) }
-            let .Some(beats) = number(src, words[1]) else { fail error(NOT_A_NUMBER, line, start, words[1].start) }
-            if beats > MAX_SLEEP_BEATS { fail error(SLEEP_RANGE, line, start, words[1].start) }
-            if n > 2 { fail error(EXTRA_TEXT, line, start, words[2].start) }
-            let ticks = std.f64.round(beats * TICKS_PER_BEAT.to_f64()).to_u64()
-            if ticks < MIN_SLEEP { fail error(SLEEP_RANGE, line, start, words[1].start) }
-            for i in open_from..program.loops[li].events.len() {
-                program.loops[li].events[i].ticks = ticks
+            if n < 2 { fail error(src, NOT_A_NUMBER, line, start, head.end) }
+            let ticks = match duration(src, words[1]) {
+                .Ok(ticks) => ticks
+                .Err(code) => fail error(src, code, line, start, words[1].start)
             }
-            program.loops[li].ticks = now + ticks
-            open_from = program.loops[li].events.len()
+            if n > 2 { fail error(src, EXTRA_TEXT, line, start, words[2].start) }
+            open_from = sleep(mut program.loops[li], open_from, ticks)
         } else if is(src, head, "sample") {
-            if n < 2 { fail error(UNKNOWN_SAMPLE, line, start, head.end) }
-            let w = words[1]
-            let event = if is(src, w, "kick") {
-                Event { tick: now, kind: KICK }
-            } else if is(src, w, "snare") {
-                Event { tick: now, kind: SNARE }
-            } else if is(src, w, "clap") {
-                Event { tick: now, kind: SNARE, variant: 1 }
-            } else if is(src, w, "hat") {
-                Event { tick: now, kind: HAT }
-            } else if is(src, w, "open") {
-                Event { tick: now, kind: OPEN_HAT }
-            } else if is(src, w, "rim") {
-                Event { tick: now, kind: RIM }
-            } else {
-                fail error(UNKNOWN_SAMPLE, line, start, w.start)
-            }
-            event.velocity = 1.0
+            if n < 2 { fail error(src, UNKNOWN_SAMPLE, line, start, head.end) }
+            let .Some(event) = sample(src, words[1], now) else { fail error(src, UNKNOWN_SAMPLE, line, start, words[1].start) }
             if n > 2 {
-                let .Some(gain) = number(src, words[2]) else { fail error(NOT_A_NUMBER, line, start, words[2].start) }
-                if gain > 1.5 { fail error(GAIN_RANGE, line, start, words[2].start) }
+                let .Some(gain) = number(src, words[2]) else { fail error(src, NOT_A_NUMBER, line, start, words[2].start) }
+                if gain > 1.5 { fail error(src, GAIN_RANGE, line, start, words[2].start) }
                 event.velocity = gain.to_f32()
             }
-            if n > 3 { fail error(EXTRA_TEXT, line, start, words[3].start) }
-            if program.loops[li].events.len() >= MAX_EVENTS { fail error(LOOP_TOO_LONG, line, start, head.start) }
+            if n > 3 { fail error(src, EXTRA_TEXT, line, start, words[3].start) }
+            if program.loops[li].events.len() >= MAX_EVENTS { fail error(src, LOOP_TOO_LONG, line, start, head.start) }
             program.loops[li].events.push(event)
+        } else if is(src, head, "beat") {
+            if n < 2 { fail error(src, UNKNOWN_SAMPLE, line, start, head.end) }
+            let .Some(event) = sample(src, words[1], now) else { fail error(src, UNKNOWN_SAMPLE, line, start, words[1].start) }
+            if n < 3 { fail error(src, NO_PATTERN, line, start, words[1].end) }
+            let step = TICKS_PER_BEAT / 4
+            if n > 3 {
+                step = match duration(src, words[3]) {
+                    .Ok(ticks) => ticks
+                    .Err(code) => fail error(src, code, line, start, words[3].start)
+                }
+            }
+            if n > 4 { fail error(src, EXTRA_TEXT, line, start, words[4].start) }
+            for i in words[2].start..words[2].end {
+                let c = src[i]
+                if c != 'x' && c != 'o' && c != '.' { fail error(src, BAD_PATTERN, line, start, i) }
+                if c != '.' {
+                    if program.loops[li].events.len() >= MAX_EVENTS { fail error(src, LOOP_TOO_LONG, line, start, head.start) }
+                    event.tick = program.loops[li].ticks
+                    event.velocity = if c == 'x' { 1.0 } else { 0.5 }
+                    program.loops[li].events.push(event)
+                }
+                open_from = sleep(mut program.loops[li], open_from, step)
+            }
         } else if is(src, head, "play") {
-            if n < 2 { fail error(NO_NOTE, line, start, head.end) }
-            if n - 1 > MAX_CHORD { fail error(CHORD_TOO_BIG, line, start, words[MAX_CHORD + 1].start) }
-            if program.loops[li].events.len() + n - 1 > MAX_EVENTS { fail error(LOOP_TOO_LONG, line, start, head.start) }
+            if n < 2 { fail error(src, NO_NOTE, line, start, head.end) }
+            if n - 1 > MAX_CHORD { fail error(src, CHORD_TOO_BIG, line, start, words[MAX_CHORD + 1].start) }
+            if program.loops[li].events.len() + n - 1 > MAX_EVENTS { fail error(src, LOOP_TOO_LONG, line, start, head.start) }
             for i in 1..n {
-                let .Some(midi) = note(src, words[i]) else { fail error(UNKNOWN_NOTE, line, start, words[i].start) }
+                let .Some(midi) = note(src, words[i]) else { fail error(src, UNKNOWN_NOTE, line, start, words[i].start) }
                 let kind = if synth != 0 { synth } else if midi < 48 { BASS } else { LEAD }
                 program.loops[li].events.push(Event { tick: now, ticks: TICKS_PER_BEAT / 4, kind, midi })
             }
         } else if is(src, head, "synth") {
-            if n < 2 { fail error(UNKNOWN_SYNTH, line, start, head.end) }
+            if n < 2 { fail error(src, UNKNOWN_SYNTH, line, start, head.end) }
             let w = words[1]
             synth = if is(src, w, "bass") { BASS } else if is(src, w, "lead") { LEAD } else if is(src, w, "pluck") { PLUCK } else { 0 }
-            if synth == 0 { fail error(UNKNOWN_SYNTH, line, start, w.start) }
-            if n > 2 { fail error(EXTRA_TEXT, line, start, words[2].start) }
+            if synth == 0 { fail error(src, UNKNOWN_SYNTH, line, start, w.start) }
+            if n > 2 { fail error(src, EXTRA_TEXT, line, start, words[2].start) }
         } else {
-            fail error(UNKNOWN_COMMAND, line, start, head.start)
+            fail error(src, UNKNOWN_COMMAND, line, start, head.start)
         }
     }
     if program.loops.len() > 0 && program.loops[program.loops.len() - 1].ticks == 0 {

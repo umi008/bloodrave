@@ -60,5 +60,29 @@ test "each error names its line and column" {
 }
 
 test "every error code has its own message" {
-    for code in 1i32..20i32 { assert error_text(code) != "unknown error" }
+    for code in 1i32..22i32 { assert error_text(code) != "unknown error" }
+}
+
+test "beat is a sample and a sleep for each character" {
+    let short = parse(std.bytes.of_str("loop a\n  play c2\n  beat clap .xo. 1/2\n  beat hat x\n"))?
+    let long = parse(std.bytes.of_str("loop a\n  play c2\n  sleep 1/2\n  sample clap\n  sleep 1/2\n  sample clap 0.5\n  sleep 1/2\n  sleep 1/2\n  sample hat\n  sleep 1/4\n"))?
+    let a = short.loops[0]
+    let b = long.loops[0]
+    assert a.ticks == b.ticks && a.events.len() == 4 && b.events.len() == 4
+    for i in 0..4 { assert a.events[i] == b.events[i] }
+}
+
+test "beat errors name their line and column" {
+    assert rejects("beat kick x", OUTSIDE_LOOP, 1, 1)
+    assert rejects("loop a\n  beat", UNKNOWN_SAMPLE, 2, 7)
+    assert rejects("loop a\n  beat cat x", UNKNOWN_SAMPLE, 2, 8)
+    assert rejects("loop a\n  beat kick", NO_PATTERN, 2, 12)
+    assert rejects("loop a\n  beat kick x.-x", BAD_PATTERN, 2, 15)
+    assert rejects("loop a\n  beat kick x y", NOT_A_NUMBER, 2, 15)
+    assert rejects("loop a\n  beat kick x 65", SLEEP_RANGE, 2, 15)
+    assert rejects("loop a\n  beat kick x 1 2", EXTRA_TEXT, 2, 17)
+}
+
+test "columns count characters, not bytes" {
+    assert rejects("loop ñ x", EXTRA_TEXT, 1, 8)
 }

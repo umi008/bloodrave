@@ -1,6 +1,6 @@
 // AudioWorklet that runs the Blood engine (wasm) on the audio thread.
 // Protocol with client.js:
-//   in:  {type:'load', id, bytes} {type:'play'} {type:'stop'}
+//   in:  {type:'load', id, bytes, muted} {type:'play'} {type:'stop'}
 //   out: {type:'loaded', id, ok, line, column, message}   message: UTF-8 bytes
 //        {type:'events', items:[{time, kind, midi, velocity}]}  time in seconds
 //        {type:'levels', values: Float32Array(4)}              about every 4 blocks
@@ -128,7 +128,7 @@ class BloodraveProcessor extends AudioWorkletProcessor {
     try {
       switch (message.type) {
         case 'load':
-          this.#load(message.id, message.bytes)
+          this.#load(message.id, message.bytes, message.muted ?? 0)
           break
         case 'play':
           this.#exports.br_play(this.#handle)
@@ -142,7 +142,7 @@ class BloodraveProcessor extends AudioWorkletProcessor {
     }
   }
 
-  #load(id, bytes) {
+  #load(id, bytes, muted) {
     const length = bytes.length
     if (length > this.#sourceCapacity) {
       if (this.#source) this.#exports.blood_free(this.#source, this.#sourceCapacity)
@@ -154,7 +154,7 @@ class BloodraveProcessor extends AudioWorkletProcessor {
     this.#refreshViews()
     new Uint8Array(this.#memory.buffer, this.#source, length).set(bytes)
 
-    const code = this.#exports.br_load(this.#handle, this.#source, length, this.#loadErr, 2)
+    const code = this.#exports.br_load(this.#handle, muted, this.#source, length, this.#loadErr, 2)
     this.#refreshViews()
     if (code === 0) {
       this.port.postMessage({ type: 'loaded', id, ok: true })

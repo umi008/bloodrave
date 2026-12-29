@@ -51,6 +51,15 @@ priv fn Body.step(mut b: Body) -> f32 {
     b.last
 }
 
+/// The arguments of one pluck trigger.
+@derive(Copy)
+priv struct Note {
+    hz: f32 = 0.0
+    velocity: f32 = 0.0
+    pan: f32 = 0.0
+    seed: u64 = 0
+}
+
 pub struct Voices {
     priv rack: audio.HybridDrumRack
     priv clips: Vec<audio.Buffer>
@@ -64,6 +73,9 @@ pub struct Voices {
     priv bass: audio.ReeseBass
     priv leads: Vec<LeadVoice>
     priv plucks: Vec<audio.PluckVoice>
+    /// Plucks asked for since the last frame, and the last one still waiting for a voice.
+    priv plucked: u64 = 0
+    priv held: Note = Note {}
     priv reverb: audio.HouseholderFdnReverb
     priv duck: audio.SidechainDucker
     priv rng: u64 = 0x5EED
@@ -124,11 +136,18 @@ pub fn Voices.trigger(mut v: Voices, e: Event, hold: f64) {
             v.leads[i].trigger(hz, vel, gate)
         }
         _ => {
-            let i = audio.pick_pluck_voice(v.plucks)
             let pan = if e.midi % 2 == 0 { -0.3 } else { 0.3 }
-            v.plucks[i].trigger(hz, vel, pan, 0.25, 0.18, 0.75, 0.5, v.rng)
+            let note = Note { hz, velocity: vel, pan, seed: v.rng }
+            // Past one per voice, each pluck of a frame replaces the one before it, so only the last is made.
+            if v.plucked < PLUCKS { v.pluck(note) } else { v.held = note }
+            v.plucked += 1
         }
     }
+}
+
+priv fn Voices.pluck(mut v: Voices, n: Note) {
+    let i = audio.pick_pluck_voice(v.plucks)
+    v.plucks[i].trigger(n.hz, n.velocity, n.pan, 0.25, 0.18, 0.75, 0.5, n.seed)
 }
 
 /// `trim` balances the rack's pads against the other voices.
@@ -160,6 +179,8 @@ priv fn follow(level: f32, x: f32) -> f32 {
 }
 
 pub fn Voices.step(mut v: Voices) -> (f32, f32) {
+    if v.plucked > PLUCKS { v.pluck(v.held) }
+    v.plucked = 0
     if v.quantum == 0 { v.bass.update_quantum() }
     let flush = v.quantum == 0
     v.quantum = (v.quantum + 1) % QUANTUM
