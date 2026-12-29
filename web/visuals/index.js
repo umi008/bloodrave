@@ -16,6 +16,8 @@ const STRIDE = 7;         // x y z radius vx vy vz
 const MAX_THREADS = 10;
 const THREAD_BEADS = 56;
 const MAX_POKES = 32;     // disturbances per wave step
+const MAX_TOUCHES = 4;    // touch points kept per frame
+const TOUCH_GAP = 0.12;   // seconds between two splashes thrown by touch
 const BLOOMS = 6;
 
 // Patch of pool covered by the wave simulation, in world units.
@@ -524,6 +526,9 @@ export function createVisuals(canvas) {
   let raf = 0;
   let dead = false;
   let side = 1;
+  let touches = [];        // [x, y, strength], gathered until the next frame
+  let stir = 0;            // 1 right after a touch: keeps the pool liquid without music
+  let thrown = 0;          // seconds left before touch may throw drops again
 
   const reduced = matchMedia('(prefers-reduced-motion: reduce)');
   const motion = () => (reduced.matches ? 0.3 : 1);
@@ -656,11 +661,45 @@ export function createVisuals(canvas) {
     ];
   }
 
+  // A ripple under the finger; a strong touch also throws a few drops that merge in flight.
+  function feel(x, y, s) {
+    // The point of the pool behind the touch. Above the horizon it lands on the far water.
+    const rise = HORIZON - (1 - y * 2);
+    const d = rise > 0 ? clamp(EYE / (rise * tanY), 3.6, 11) : 11;
+    const wx = (x * 2 - 1) * d * tanX;
+    poke(wx, -d, 0.12 + 0.20 * s, -5 * s * motion());
+    if (s < 0.6 || thrown > 0 || count > MAX_PARTICLES * 0.8) return;
+    thrown = TOUCH_GAP;
+    // Touching the air drips from that height, touching the pool splashes out of it.
+    const air = rise <= 0.05;
+    const dd = air ? 6 : d;
+    const ax = (x * 2 - 1) * dd * tanX;
+    const ay = air ? Math.max(0, EYE + (1 - y * 2 - HORIZON) * dd * tanY) : 0;
+    const power = (0.5 + 0.5 * s) * (0.45 + 0.55 * motion());
+    const beads = reduced.matches ? 4 : 12;
+    for (let k = 0; k < 4; k++) {
+      const a = between(0, Math.PI * 2);
+      const vx = Math.cos(a) * between(0.2, 0.8) * power;
+      const vz = Math.sin(a) * between(0.2, 0.5) * power;
+      const vy = (air ? between(-0.2, 0.9) : between(1.4, 2.6)) * power;
+      for (let i = 0; i < beads; i++) {
+        add(ax + between(-0.03, 0.03), ay + between(-0.02, 0.04), -dd + between(-0.03, 0.03),
+          vx + between(-0.08, 0.08), vy + between(-0.15, 0.15), vz + between(-0.08, 0.08),
+          between(0.022, 0.046), 0, 0.15, i ? 0 : 0.8);
+      }
+    }
+  }
+
   function simulate(dt) {
     quiet += dt;
+    thrown -= dt;
+    stir = Math.max(0, stir - dt / 1.6);
+    for (const t of touches) feel(t[0], t[1], t[2]);
+    if (touches.length) coag = Math.min(coag, 0.3);
+    touches = [];
     const sounding = playing && quiet < 1.4;
-    const target = sounding ? 0 : 1;
-    coag += (target - coag) * Math.min(1, dt * (target ? 0.9 : 6));
+    const target = sounding ? 0 : 1 - 0.8 * stir;
+    coag += (target - coag) * Math.min(1, dt * (target > coag ? 0.9 : 6));
     const slow = dt * (1 - 0.82 * coag);
     time += slow;
     glow *= Math.exp(-dt * 4.5);
@@ -899,6 +938,7 @@ export function createVisuals(canvas) {
     }
     simulate(Math.min(ms / 1000, 1 / 20));
     render();
+    api.onFrame?.();
   }
 
   const start = () => {
@@ -923,9 +963,24 @@ export function createVisuals(canvas) {
   document.addEventListener('visibilitychange', onVisibility);
   canvas.addEventListener('webglcontextlost', onLost);
   canvas.addEventListener('webglcontextrestored', onRestored);
-  start();
-
-  return {
+  const api = {
+    onFrame: null, // called right after each draw, while the WebGL canvas can still be copied
+    // x, y: 0..1 from the canvas top left. Cheap: the work happens once, in the next frame.
+    touch(x, y, strength = 0.5) {
+      if (dead || document.hidden || !Number.isFinite(x + y + strength) || strength <= 0) return;
+      const u = clamp(x);
+      const v = clamp(y);
+      const s = clamp(strength);
+      const near = touches.find((t) => Math.abs(t[0] - u) < 0.05 && Math.abs(t[1] - v) < 0.05)
+        ?? (touches.length < MAX_TOUCHES ? null : touches[MAX_TOUCHES - 1]);
+      if (near) {
+        near[0] = u;
+        near[1] = v;
+        near[2] = Math.max(near[2], s);
+      } else touches.push([u, v, s]);
+      stir = 1;
+      start();
+    },
     event(kind, velocity = 1, midi = 60) {
       if (dead || kind === 8 || document.hidden) return;
       quiet = 0;
@@ -961,4 +1016,6 @@ export function createVisuals(canvas) {
       res.dispose();
     },
   };
+  start();
+  return api;
 }

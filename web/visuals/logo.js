@@ -246,19 +246,19 @@ export function createLogo(canvas) {
     key = '';
   }
 
+  // False while the canvas has no layout size: sizing from canvas.width would grow it every frame.
   function resize() {
+    if (!canvas.clientWidth || !canvas.clientHeight) return false;
     const dpr = Math.min(devicePixelRatio || 1, 2);
-    const cw = canvas.clientWidth || canvas.width || 360;
-    const ch = canvas.clientHeight || canvas.height || 80;
-    const w = Math.max(2, Math.round(cw * dpr));
-    const h = Math.max(2, Math.round(ch * dpr));
+    const w = Math.max(2, Math.round(canvas.clientWidth * dpr));
+    const h = Math.max(2, Math.round(canvas.clientHeight * dpr));
     if (canvas.width !== w || canvas.height !== h) {
       canvas.width = w;
       canvas.height = h;
     }
     const tw = Math.min(1280, Math.max(512, w));
     const th = Math.max(64, Math.round((tw * h) / w));
-    if (`${tw}x${th}` === key) return;
+    if (`${tw}x${th}` === key) return true;
     key = `${tw}x${th}`;
     field = { w: tw, h: th, ...buildField(tw, th) };
     gl.bindTexture(gl.TEXTURE_2D, texture);
@@ -268,6 +268,7 @@ export function createLogo(canvas) {
       [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) {
       gl.texParameteri(gl.TEXTURE_2D, p, v);
     }
+    return true;
   }
 
   function frame() {
@@ -277,7 +278,7 @@ export function createLogo(canvas) {
     last = now;
     time += dt * (reduced.matches ? 0.25 : 1);
     pulse *= Math.exp(-dt * 7);
-    resize();
+    if (!resize()) return;
     gl.viewport(0, 0, canvas.width, canvas.height);
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
