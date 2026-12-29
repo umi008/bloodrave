@@ -1,6 +1,7 @@
 import { createDrafts, createEditor } from './editor.js'
 import { examples } from './examples.js'
 import { loopNames, muteMask, tempoOf } from './loops.js'
+import { createSession } from './session.js'
 
 const APPLY_DELAY = 300
 const BAR = 8
@@ -32,13 +33,11 @@ let playing = false
 let starting = false
 let pending = false
 let problem = null      // the rejected program's message, or null
-let sent = null         // last source the engine accepted
-let sentMask = 0        // and the mute mask that went with it
 let recorder = null
 let tempo = 120
 let beatTimers = []
-let request = 0         // newest load wins
 let timer = 0
+const session = createSession((source, mask) => audio.load(source, mask))
 
 // System problems, kept apart from the transport status. Link notices go away on the next edit.
 function notice(message, className = '') {
@@ -76,18 +75,13 @@ function reject({ line, column, message }) {
 /** Send the editor's program to the engine. Resolves true when it was accepted. */
 async function load() {
   clearTimeout(timer)
-  const source = editor.value
-  const mask = muteMask(loopNames(source), muted)
-  const mine = ++request
-  const result = await audio.load(source, mask)
-  if (mine !== request) return false
+  const result = await session.submit(editor.value, muted, () => playing)
+  if (!result) return false
   if (result.ok) {
-    if (playing && (source !== sent || mask !== sentMask)) pending = true
-    sent = source
-    sentMask = mask
     problem = null
     editor.markError(null)
   } else reject(result)
+  if (playing && result.changed) pending = true
   show()
   return result.ok
 }
@@ -105,11 +99,11 @@ async function play() {
     if (starting && await load() && starting) {
       audio.play()
       playing = true
-      tempo = tempoOf(sent)
+      tempo = tempoOf(session.sent)
       visuals?.setPlaying(true)
       recorder?.prepare()   // so that Record starts at once later
       // A loop was muted or unmuted while starting.
-      if (muteMask(loopNames(editor.value), muted) !== sentMask) run()
+      if (muteMask(loopNames(editor.value), muted) !== session.mask) run()
     }
   } catch (error) {
     console.warn(error)
@@ -168,19 +162,6 @@ function showLoops() {
     ;[...loopRow.children].find(button => button.dataset.loop === focused)?.focus()
   }
   for (const button of loopRow.children) button.setAttribute('aria-pressed', muted.has(button.dataset.loop))
-}
-
-// Apply a mute now, even when the edited program does not parse.
-async function remix() {
-  if (!playing) return
-  await run()
-  if (!playing || !problem || !sent) return
-  const mask = muteMask(loopNames(sent), muted)
-  if ((await audio.load(sent, mask)).ok && mask !== sentMask) {
-    sentMask = mask
-    pending = true
-    show()
-  }
 }
 
 const showRestore = () => { restoreButton.hidden = drafts.restorable(editor.value) === null }
@@ -279,7 +260,7 @@ loopRow.addEventListener('click', event => {
   if (!name) return
   if (!muted.delete(name)) muted.add(name)
   showLoops()
-  remix().catch(error => console.warn(error))
+  if (playing) run()
 })
 recordButton.addEventListener('click', async () => {
   if (recorder.recording) return recorder.stop()
@@ -400,7 +381,7 @@ async function boot() {
   })
   audio?.addEventListener('bar', ({ detail }) => {
     visuals?.event(BAR, detail.applied ? 1 : 0, 0)
-    if (detail.applied) tempo = tempoOf(sent)
+    if (detail.applied) tempo = tempoOf(session.sent)
     countBeats(1)
     if (!detail.applied) return
     pending = false
