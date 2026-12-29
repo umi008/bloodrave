@@ -120,7 +120,9 @@ export function createDrafts(storage, key = 'bloodrave.draft') {
       if (draft !== null) return draft
       const last = slot(Math.max(0, backups() - 1))
       const text = get(last)
-      if (text !== null && set(key, text)) {
+      // If it could not be stored, the draft still is, and must be backed up like any other.
+      linked = text !== null && !set(key, text)
+      if (text !== null && !linked) {
         try { storage.removeItem(last) } catch { /* kept, offered again */ }
       }
       return text

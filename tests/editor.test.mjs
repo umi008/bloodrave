@@ -162,6 +162,18 @@ test('a full disk never costs the draft that could not be backed up', () => {
   assert.equal(drafts.restorable('link A!'), 'mine')
 })
 
+test('a restore that could not be stored does not cost the current draft', () => {
+  const storage = store({ 'bloodrave.draft': 'link A!', 'bloodrave.backup': 'mine' })
+  const { setItem } = storage
+  const drafts = createDrafts(storage)
+  storage.setItem = () => { throw new Error('full') }
+  assert.equal(drafts.restore(), 'mine')
+  storage.setItem = setItem
+  drafts.save('mine!')
+  assert.equal(drafts.read(), 'mine!')
+  assert.equal(drafts.restorable('mine!'), 'link A!')
+})
+
 test('a link that is only looked at does not freeze an old draft as the backup', () => {
   const drafts = createDrafts(store({ 'bloodrave.draft': 'old' }))
   drafts.shared()
