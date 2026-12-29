@@ -55,7 +55,14 @@ render_chunk() {
   return 1
 }
 export -f render_chunk
-seq 0 "$CHUNK" $((TOTAL - 1)) | xargs -P "$WORKERS" -I{} bash -c 'render_chunk {}'
+seq 0 "$CHUNK" $((TOTAL - 1)) | xargs -P "$WORKERS" -I{} bash -c 'set -euo pipefail; render_chunk {}'
+
+# ffmpeg stops quietly at the first gap, so a missing frame would shorten the film.
+missing=0
+for ((f = 0; f < TOTAL; f++)); do
+  [[ -s "$FRAMES/f$f.png" ]] || missing=$((missing + 1))
+done
+((missing == 0)) || { echo "$missing of $TOTAL frames are missing: run this again" >&2; exit 1; }
 
 mkdir -p "$HERE/out"
 ffmpeg -nostdin -y -v error -framerate 30 -i "$FRAMES/f%d.png" -frames:v "$TOTAL" \
