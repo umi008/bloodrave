@@ -91,4 +91,4 @@ node scripts/render-wav.mjs out.wav 20 program.txt
 
 Made by [umi008](https://github.com/umi008), [@umillann](https://x.com/umillann) on X.
 
-Third-party code and fonts are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
+Released under the [MIT License](LICENSE). Third-party code and fonts are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).

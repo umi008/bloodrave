@@ -2,6 +2,7 @@
   "name": "bloodrave",
   "version": "0.1.0",
   "private": true,
+  "license": "MIT",
   "type": "module",
   "description": "A live-coding music instrument in the browser. The engine is written in Blood.",
   "author": "umi008 (https://x.com/umillann)",
