@@ -4,13 +4,17 @@ A live-coding music instrument in the browser. Type a few loops, hear them, and 
 
 The audio engine is written in [Blood](https://blood-lang.org), compiled to WebAssembly, and runs inside an AudioWorklet.
 
-![BLOODRAVE playing: a drop lands and throws up a crown of red liquid beside the code](docs/screenshot.png)
+**[Play it in your browser](https://umi008.github.io/bloodrave/)** · [Watch the 20-second film](docs/promo.mp4) · [![CI](https://github.com/umi008/bloodrave/actions/workflows/ci.yml/badge.svg)](https://github.com/umi008/bloodrave/actions/workflows/ci.yml)
 
-[Watch the 20-second film](docs/promo.mp4), with music made in BLOODRAVE.
+[![BLOODRAVE playing: red liquid splashes beside the code, settles when the drums are muted and bursts when they return](docs/preview.webp)](https://umi008.github.io/bloodrave/)
 
 ## Try it
 
-You need Node 22 or newer and a browser with WebGL2 and AudioWorklet. The compiled engine is in the repository, so there is nothing to build.
+[Open the page](https://umi008.github.io/bloodrave/), turn the sound on and press **Ctrl+Enter**. Change a number while it plays.
+
+You need a browser with WebGL2 and AudioWorklet. Checked in Chrome on Windows; other browsers are untested.
+
+To run it on your machine you need Node 22 or newer. The compiled engine is in the repository, so there is nothing to build.
 
 ```sh
 git clone https://github.com/umi008/bloodrave
@@ -18,7 +22,7 @@ cd bloodrave
 node scripts/serve.mjs
 ```
 
-Open the address it prints and press **Ctrl+Enter**. Checked in Chrome on Windows; other browsers are untested.
+Then open the address it prints.
 
 ## The language
 
@@ -98,8 +102,12 @@ Render a program to a WAV file without a browser:
 node scripts/render-wav.mjs out.wav 20 program.txt
 ```
 
+Every push to `main` runs the tests and publishes `web/` to GitHub Pages.
+
 ## Credits
 
 Made by [umi008](https://github.com/umi008), [@umillann](https://x.com/umillann) on X.
+
+[Blood](https://github.com/anomalyco/blood) and [Bloodshot](https://github.com/anomalyco/bloodshot), which rendered the film, are by [Anomaly](https://github.com/anomalyco). BLOODRAVE is an independent project.
 
 Released under the [MIT License](LICENSE). Third-party code and fonts are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
