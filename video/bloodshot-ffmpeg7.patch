@@ -1,0 +1,39 @@
+diff --git a/src/linux/backstep.h b/src/linux/backstep.h
+index b065e3e..7bb18eb 100644
+--- a/src/linux/backstep.h
++++ b/src/linux/backstep.h
+@@ -33,8 +33,8 @@ static Picture *storage(unsigned frame) {
+   return p->pixels ? p : NULL;
+ }
+ static bool associated(const Movie *m) {
+-  return m->decoder->codec_id==AV_CODEC_ID_PRORES &&
+-         m->frame->alpha_mode==AVALPHA_MODE_PREMULTIPLIED;
++  (void)m;
++  return false;
+ }
+ static const Picture *back_step(Movie *m,unsigned i) {
+   if (!allow_back || m->seen<0 || !m->inter) return NULL;
+diff --git a/src/linux/linear_writer.c b/src/linux/linear_writer.c
+index c059300..d31f1a4 100644
+--- a/src/linux/linear_writer.c
++++ b/src/linux/linear_writer.c
+@@ -142,7 +142,9 @@ static int start(LinearMovie *m, int width, int height, int num, int den) {
+   v->color_primaries = AVCOL_PRI_BT709;
+   v->colorspace = AVCOL_SPC_BT709;
+   v->color_trc = AVCOL_TRC_BT709;
++#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 0, 0)
+   v->alpha_mode = AVALPHA_MODE_STRAIGHT;
++#endif
+   v->time_base = (AVRational){den, num};
+   v->framerate = av_inv_q(v->time_base);
+   v->sample_aspect_ratio = (AVRational){1,1};
+@@ -164,7 +166,9 @@ static int start(LinearMovie *m, int width, int height, int num, int den) {
+   m->frame->colorspace = v->colorspace;
+   m->frame->color_trc = v->color_trc;
+   m->frame->color_primaries = v->color_primaries;
++#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 0, 0)
+   m->frame->alpha_mode = v->alpha_mode;
++#endif
+   if ((rc = av_frame_get_buffer(m->frame, 32)) < 0) return rc;
+   uint8_t *buffer = av_malloc(65536);
+   if (!buffer) return AVERROR(ENOMEM);

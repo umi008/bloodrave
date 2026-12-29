@@ -1,0 +1,893 @@
+/// BLOODRAVE promo. 20 s at 30 fps, 120 BPM. One drop, a line of code, a rising
+/// twist of blood, a burst and the logo. All airborne liquid is particles summed into
+/// one density grid and meshed per frame, so it merges, stretches and breaks like the app's. Picture only: the soundtrack is
+/// made in BLOODRAVE and muxed by video/build.sh.
+namespace bloodshot.bloodrave
+
+priv const TAU: f32 = 6.2831853
+priv const BURST: f32 = 15.0
+priv const HIT: f32 = 18.0
+priv const INK: ui.Color = ui.Color.srgb(232u8, 226u8, 220u8, 1.0)
+priv const RED: ui.Color = ui.Color.srgb(255u8, 58u8, 48u8, 1.0)
+priv const DIM: ui.Color = ui.Color.srgb(150u8, 132u8, 128u8, 1.0)
+
+priv fn v(x: f32, y: f32, z: f32) -> bloodshot.V3 { bloodshot.v3(x, y, z) }
+/// A unit normal that is never zero: degenerate tips face up.
+priv fn safe(n: bloodshot.V3) -> bloodshot.V3 {
+    let d = n.length()
+    if d > 0.00001 { n.mul(1.0 / d) } else { v(0.0, 1.0, 0.0) }
+}
+priv fn clamp01(x: f32) -> f32 { std.num.max<f32>(0.0, std.num.min<f32>(1.0, x)) }
+priv fn mixf(a: f32, b: f32, u: f32) -> f32 { a + (b - a) * u }
+priv fn gauss(x: f32, w: f32) -> f32 {
+    let q = x / w
+    if std.f32.abs(q) > 4.0 { 0.0 } else { std.f32.exp(-q * q) }
+}
+/// Ease in and out with zero speed at both ends (quintic).
+priv fn glide(t: f32, a: f32, b: f32) -> f32 {
+    let u = clamp01((t - a) / (b - a))
+    u * u * u * (u * (u * 6.0 - 15.0) + 10.0)
+}
+priv fn hash(i: u64, salt: u64) -> f32 {
+    let s = std.f32.sin((i.to_f32() + 1.0) * 12.9898 + salt.to_f32() * 78.233) * 4375.854
+    s - std.f32.floor(s)
+}
+
+/// Kick times: one at 0.5, the beat from 3.0 (`sleep 1`), doubled from the
+/// burst (`sleep 0.5`) up to 17.75, and the final hit.
+priv const KICKS: u64 = 38
+priv fn kick_time(i: u64) -> f32 {
+    if i == 0 { 0.5 }
+    else if i < 25 { 3.0 + 0.5 * (i - 1).to_f32() }
+    else if i < 37 { BURST + 0.25 * (i - 25).to_f32() }
+    else { HIT }
+}
+priv fn kick_age(t: f32) -> f32 {
+    let age: f32 = 100.0
+    for i in 0..KICKS {
+        let at = kick_time(i)
+        if at <= t { age = t - at }
+    }
+    age
+}
+priv fn kick_env(t: f32) -> f32 {
+    let a = kick_age(t)
+    if a > 1.5 { 0.0 } else { std.f32.exp(-a * 7.0) }
+}
+
+// ── Pool ──────────────────────────────────────────────────────────────────────
+
+/// Damped wave equation on a square patch, stepped from the start of the film.
+priv const SEA_N: u64 = 320
+priv const SEA_CELL: f32 = 0.04
+priv const SEA_STEPS: u64 = 4   // per frame
+
+priv struct Sea { h: Vec<f32>, w: Vec<f32>, lap: Vec<f32>, frame: u64 }
+
+priv fn still_sea() -> Sea {
+    let n = SEA_N * SEA_N
+    Sea { h: Vec.filled(n, 0.0), w: Vec.filled(n, 0.0), lap: Vec.filled(n, 0.0), frame: 0 }
+}
+
+/// Pushes liquid aside at (x, z) without adding any.
+priv fn poke(mut sea: Sea, x: f32, z: f32, radius: f32, impulse: f32) {
+    let half = SEA_N.to_f32() * 0.5
+    let ci = x / SEA_CELL + half
+    let ck = z / SEA_CELL + half
+    let reach = std.f32.ceil(2.6 * radius / SEA_CELL)
+    let i0 = std.num.max<f32>(ci - reach, 1.0).to_u64()
+    let i1 = std.num.min<f32>(ci + reach, SEA_N.to_f32() - 2.0).to_u64()
+    let k0 = std.num.max<f32>(ck - reach, 1.0).to_u64()
+    let k1 = std.num.min<f32>(ck + reach, SEA_N.to_f32() - 2.0).to_u64()
+    for k in k0..(k1 + 1) {
+        for i in i0..(i1 + 1) {
+            let a = (i.to_f32() - ci) * SEA_CELL / radius
+            let b = (k.to_f32() - ck) * SEA_CELL / radius
+            let r = a * a + b * b
+            let at = k * SEA_N + i
+            sea.w[at] = sea.w[at] + impulse * (1.0 - r) * std.f32.exp(-r)
+        }
+    }
+}
+
+priv fn sea_step(mut sea: Sea) {
+    let n = SEA_N
+    for k in 1..(n - 1) {
+        for i in 1..(n - 1) {
+            let a = k * n + i
+            let lap = 0.2 * (sea.h[a - 1] + sea.h[a + 1] + sea.h[a - n] + sea.h[a + n])
+                + 0.05 * (sea.h[a - n - 1] + sea.h[a - n + 1] + sea.h[a + n - 1] + sea.h[a + n + 1]) - sea.h[a]
+            sea.lap[a] = lap
+        }
+    }
+    for k in 1..(n - 1) {
+        let ek = std.num.min<f32>(k.to_f32(), (n - 1 - k).to_f32()) / 24.0
+        for i in 1..(n - 1) {
+            let a = k * n + i
+            let edge = std.num.min<f32>(ek, std.num.min<f32>(i.to_f32(), (n - 1 - i).to_f32()) / 24.0)
+            let keep = if edge < 1.0 { 0.93 + 0.07 * edge } else { 1.0 }
+            sea.w[a] = (sea.w[a] + 150.0 * sea.lap[a]) * 0.988 * keep
+            sea.h[a] = (sea.h[a] + sea.w[a] / 120.0) * 0.9985 * keep
+        }
+    }
+}
+
+/// Where kick i lands, and how hard.
+@derive(Copy)
+priv struct Hit { x: f32, z: f32, power: f32, start: f32, rate: f32 }
+
+priv fn hit(i: u64) -> Hit {
+    if i == 0 { return Hit { x: 0.0, z: 0.0, power: 1.0, start: 0.26, rate: 0.62 } }
+    if i < 11 {
+        // The beat: the crown wanders around the frame.
+        let side = i.to_f32() * 2.399
+        return Hit { x: 0.75 * std.f32.cos(side), z: 0.55 * std.f32.sin(side), power: 0.74 + 0.10 * hash(i, 41), start: 0.22, rate: 1.0 }
+    }
+    if i < 25 { return Hit { x: 0.0, z: 0.0, power: 0.52, start: 0.62, rate: 1.0 } }   // around the column
+    if i == 25 { return Hit { x: 0.0, z: 0.0, power: 1.12, start: 0.45, rate: 0.72 } } // the burst
+    if i < 37 {
+        // Double time, wide and behind the gathering word.
+        let side: f32 = if i % 2 == 0 { -1.0 } else { 1.0 }
+        return Hit { x: side * (1.2 + 1.7 * hash(i, 42)), z: -1.1 - 0.7 * hash(i, 43), power: 0.62, start: 0.18, rate: 1.0 }
+    }
+    Hit { x: 0.0, z: -1.5, power: 0.80, start: 0.5, rate: 0.8 }
+}
+
+/// Advances the pool to the given frame.
+priv fn sail(mut sea: Sea, frame: u64) {
+    while sea.frame < frame {
+        for step in 0..SEA_STEPS {
+            let t = (sea.frame * SEA_STEPS + step).to_f32() / 120.0
+            let next = t + 1.0 / 120.0
+            for i in 0..KICKS {
+                let at = kick_time(i)
+                let h = hit(i)
+                if at >= t && at < next { poke(mut sea, h.x, h.z, h.start * 1.5, -8.5 * h.power) }
+                // The spray falling back.
+                for k in 0..14 {
+                    let land = at + (0.45 + 0.65 * hash(i * 14 + k, 51)) / h.rate
+                    if land >= t && land < next {
+                        let a = hash(i * 14 + k, 52) * TAU
+                        let r = h.start + (0.7 + 1.1 * hash(i * 14 + k, 53)) * h.power
+                        poke(mut sea, h.x + r * std.f32.cos(a), h.z + r * std.f32.sin(a), 0.10, -1.6)
+                    }
+                }
+            }
+            // The column stirs the pool as it turns.
+            if t > 8.0 && t < BURST {
+                let a = 2.4 * t
+                poke(mut sea, 0.55 * std.f32.cos(a), 0.55 * std.f32.sin(a), 0.34, 0.55 * glide(t, 8.0, 9.5))
+            }
+            sea_step(mut sea)
+        }
+        sea.frame = sea.frame + 1
+    }
+}
+
+priv fn sea_at(h: [f32], x: f32, z: f32) -> f32 {
+    let half = SEA_N.to_f32() * 0.5
+    let fx = x / SEA_CELL + half
+    let fz = z / SEA_CELL + half
+    let top = SEA_N.to_f32() - 2.0
+    if fx < 1.0 || fz < 1.0 || fx > top || fz > top { return 0.0 }
+    let i = fx.to_u64()
+    let k = fz.to_u64()
+    let u = fx - i.to_f32()
+    let w = fz - k.to_f32()
+    let a = k * SEA_N + i
+    mixf(mixf(h[a], h[a + 1], u), mixf(h[a + SEA_N], h[a + SEA_N + 1], u), w)
+}
+
+priv const POOL_ROWS: u64 = 260
+priv const POOL_COLS: u64 = 320
+priv const POOL_R: f32 = 16.0
+
+priv fn pool_height(h: [f32], x: f32, z: f32, t: f32) -> f32 {
+    sea_at(h, x, z)
+        + 0.012 * std.f32.sin(1.1 * x + 0.7 * z + 0.6 * t) * std.f32.sin(0.9 * z - 0.4 * x - 0.4 * t)
+        + 0.0022 * std.f32.sin(2.9 * x - 1.9 * z - 0.9 * t)
+}
+
+priv fn pool_radius(row: u64) -> f32 {
+    let u = row.to_f32() / POOL_ROWS.to_f32()
+    0.001 + POOL_R * u * (0.25 * u + 0.75 * u * u + 0.0)
+}
+
+@derive(Copy)
+priv struct Pool { h: [f32], t: f32 }
+
+impl bloodshot.PatchSource for Pool {
+    fn sample_vertex(source: Pool, index: u64, t_ns: u64) -> bloodshot.PatchVertex {
+        let row = index / (POOL_COLS + 1)
+        let col = index % (POOL_COLS + 1)
+        let r = pool_radius(row)
+        let theta = (col % POOL_COLS).to_f32() / POOL_COLS.to_f32() * TAU
+        let x = r * std.f32.cos(theta)
+        let z = r * std.f32.sin(theta)
+        let e: f32 = 0.045
+        let t = source.t
+        let dx = pool_height(source.h, x + e, z, t) - pool_height(source.h, x - e, z, t)
+        let dz = pool_height(source.h, x, z + e, t) - pool_height(source.h, x, z - e, t)
+        bloodshot.PatchVertex { point: v(x, pool_height(source.h, x, z, t), z), normal: safe(v(-dx, 2.0 * e, -dz)) }
+    }
+}
+
+priv fn pool_mesh() -> bloodshot.Mesh3D {
+    let m = bloodshot.Mesh3D {}
+    for row in 0..(POOL_ROWS + 1) {
+        let r = pool_radius(row)
+        for col in 0..(POOL_COLS + 1) {
+            let theta = col.to_f32() / POOL_COLS.to_f32() * TAU
+            m.vertex(v(r * std.f32.cos(theta), 0.0, r * std.f32.sin(theta)), v(0.0, 1.0, 0.0), 0.0, 0.0)
+        }
+    }
+    for row in 0..POOL_ROWS {
+        for col in 0..POOL_COLS {
+            let a = row * (POOL_COLS + 1) + col
+            m.triangle(a, a + 1, a + POOL_COLS + 1)
+            m.triangle(a + 1, a + POOL_COLS + 2, a + POOL_COLS + 1)
+        }
+    }
+    m
+}
+
+// ── Airborne liquid ───────────────────────────────────────────────────────────
+
+/// Density grid. Bricks of 8 cells that no particle touched are never meshed.
+priv const CELL: f32 = 0.03
+priv const GX: u64 = 336
+priv const GY: u64 = 128
+priv const GZ: u64 = 168
+priv const LOW: f32 = -0.15
+priv const ISO: f32 = 0.7071   // square root of the density at the surface
+
+priv struct Fluid { cells: Vec<f32>, touched: Vec<bool> }
+
+priv fn dry() -> Fluid {
+    Fluid { cells: Vec.filled((GX + 1) * (GY + 1) * (GZ + 1), 0.0), touched: Vec.filled((GX / 8) * (GY / 8) * (GZ / 8), false) }
+}
+
+/// Adds one particle. Neighbours fuse where their soft edges overlap.
+priv fn splat(mut f: Fluid, p: bloodshot.V3, r: f32) {
+    let reach = r * 2.3
+    if reach < 0.02 { return }
+    let cx = p.x / CELL + GX.to_f32() * 0.5
+    let cy = (p.y - LOW) / CELL
+    let cz = p.z / CELL + GZ.to_f32() * 0.5
+    let n = reach / CELL
+    if cx - n < 1.0 || cy - n < 1.0 || cz - n < 1.0 { return }
+    if cx + n > GX.to_f32() - 1.0 || cy + n > GY.to_f32() - 1.0 || cz + n > GZ.to_f32() - 1.0 { return }
+    let i0 = (cx - n).to_u64(); let i1 = (cx + n).to_u64() + 1
+    let j0 = (cy - n).to_u64(); let j1 = (cy + n).to_u64() + 1
+    let k0 = (cz - n).to_u64(); let k1 = (cz + n).to_u64() + 1
+    let inv = 1.0 / (n * n)
+    for k in k0..(k1 + 1) {
+        let dz = k.to_f32() - cz
+        for j in j0..(j1 + 1) {
+            let dy = j.to_f32() - cy
+            let row = (k * (GY + 1) + j) * (GX + 1)
+            let q = 1.0 - (dz * dz + dy * dy) * inv
+            if q > 0.0 {
+                for i in i0..(i1 + 1) {
+                    let dx = i.to_f32() - cx
+                    let w = q - dx * dx * inv
+                    if w > 0.0 { f.cells[row + i] = f.cells[row + i] + w * w }
+                }
+            }
+        }
+    }
+    // One extra cell on each side: the surface may leave the last touched node.
+    for bz in ((k0 - 1) / 8)..((k1 + 1) / 8 + 1) {
+        for by in ((j0 - 1) / 8)..((j1 + 1) / 8 + 1) {
+            for bx in ((i0 - 1) / 8)..((i1 + 1) / 8 + 1) {
+                if bx < GX / 8 && by < GY / 8 && bz < GZ / 8 {
+                    f.touched[(bz * (GY / 8) + by) * (GX / 8) + bx] = true
+                }
+            }
+        }
+    }
+}
+
+@derive(Copy)
+priv struct Skin { cells: [f32] }
+
+impl bloodshot.SdfField for Skin {
+    fn dist(f: Skin, p: bloodshot.V3) -> f32 {
+        let x = clampf(p.x / CELL + GX.to_f32() * 0.5, 0.0, GX.to_f32() - 0.001)
+        let y = clampf((p.y - LOW) / CELL, 0.0, GY.to_f32() - 0.001)
+        let z = clampf(p.z / CELL + GZ.to_f32() * 0.5, 0.0, GZ.to_f32() - 0.001)
+        let i = x.to_u64(); let j = y.to_u64(); let k = z.to_u64()
+        let u = x - i.to_f32(); let w = y - j.to_f32(); let q = z - k.to_f32()
+        let a = (k * (GY + 1) + j) * (GX + 1) + i
+        let b = a + (GY + 1) * (GX + 1)
+        let near = mixf(mixf(f.cells[a], f.cells[a + 1], u), mixf(f.cells[a + GX + 1], f.cells[a + GX + 2], u), w)
+        let far = mixf(mixf(f.cells[b], f.cells[b + 1], u), mixf(f.cells[b + GX + 1], f.cells[b + GX + 2], u), w)
+        0.1 * (ISO - std.f32.sqrt(mixf(near, far, q)))
+    }
+}
+priv fn clampf(x: f32, lo: f32, hi: f32) -> f32 { std.num.max<f32>(lo, std.num.min<f32>(hi, x)) }
+
+priv fn skin_mesh(f: Fluid) -> bloodshot.Mesh3D fails { bloodshot.Error } {
+    let field = Skin { cells: f.cells.view_of() }
+    let hx = GX.to_f32() * 0.5 * CELL
+    let hz = GZ.to_f32() * 0.5 * CELL
+    let plan = bloodshot.sdf_plan_bricks(field, bloodshot.SdfGrid {
+        min: v(-hx, LOW, -hz), max: v(hx, LOW + GY.to_f32() * CELL, hz)
+        nx: GX.to_u32(), ny: GY.to_u32(), nz: GZ.to_u32(), lipschitz: 0.0
+        mesher: bloodshot.SdfMesher.SurfaceNets
+    })?
+    let wet: Vec<bloodshot.SdfBrick> = []
+    for b in plan.bricks.view_of() {
+        if f.touched[(b.bz.to_u64() * (GY / 8) + b.by.to_u64()) * (GX / 8) + b.bx.to_u64()] { wet.push(b) }
+    }
+    plan.bricks = move wet
+    let chunk = bloodshot.sdf_mesh_brick_range(field, plan, 0, plan.bricks.len())?
+    let chunks: [bloodshot.SdfBrickChunk; 1] = [move chunk]
+    let result = bloodshot.sdf_merge_bricks(plan, chunks)?
+    let m = result.mesh.clone()
+    bloodshot.sdf_recompute_normals(mut m, field, CELL * 0.9)
+    m
+}
+
+/// The crown of kick i. Launch angle and moment vary smoothly, so it leaves the pool as
+/// one sheet; stretching tears it into fingers, then beads. Mirrors `crown` in the app.
+priv fn crown(mut f: Fluid, i: u64, t: f32, sink: f32) {
+    let h = hit(i)
+    let age = (t - kick_time(i)) * h.rate
+    if age < 0.0 || age > 1.7 { return }
+    let n: u64 = 3400
+    let tips: u64 = 15
+    for k in 0..n {
+        let u = k.to_f32() * 0.61803399
+        let a = (u - std.f32.floor(u)) * TAU
+        let q = std.f32.pow((k.to_f32() + hash(k, 61)) / n.to_f32(), 0.85)
+        // Surface tension: the sheet gathers into ligaments, then the ligaments into beads.
+        q = mixf(q, (std.f32.floor(q * 9.0) + 0.5) / 9.0, 0.88 * glide(age, 0.34, 0.80))
+        let tau = age - q * 0.10
+        if tau > 0.0 {
+            let finger: f32 = 0.0
+            let nearest: f32 = 99.0
+            let tip = a
+            for g in 0..tips {
+                let at = (g.to_f32() + 0.2 + 0.6 * hash(i * 15 + g, 62)) / tips.to_f32() * TAU
+                let d = std.f32.abs(a - at)
+                if d > TAU * 0.5 { d = TAU - d }
+                if d < nearest {
+                    nearest = d
+                    tip = if a - at > TAU * 0.5 { at + TAU } else if at - a > TAU * 0.5 { at - TAU } else { at }
+                }
+                finger = std.num.max<f32>(finger, (0.35 + 0.65 * hash(i * 15 + g, 63)) * gauss(d, 0.055 + 0.045 * hash(i * 15 + g, 64)))
+            }
+            a = mixf(a, tip, 0.74 * glide(age, 0.20, 0.72))
+            let wobble = 6.28 * hash(i, 65)
+            let lump = 1.0 + 0.10 * std.f32.sin(3.0 * a + wobble) + 0.05 * std.f32.sin(5.0 * a - wobble)
+            let early = std.f32.pow(1.0 - q, 1.6)
+            let vy = 4.1 * h.power * lump * ((1.0 - q) * 0.78 + 0.10 + finger * early * 0.62) + 0.036 * (hash(k, 66) - 0.5)
+            let y = vy * tau - 3.75 * tau * tau
+            if y > -0.10 {
+                let vr = 1.55 * h.power * lump * (1.0 - 0.55 * q) * (0.9 + 0.22 * finger * early) + 0.036 * (hash(k, 67) - 0.5)
+                let r = h.start + vr * tau
+                let size = 0.052 * (0.62 + 0.5 * early + 0.45 * finger * early) * std.f32.exp(-0.55 * tau)
+                splat(mut f, v(h.x + r * std.f32.cos(a), y - sink, h.z + r * std.f32.sin(a)), size)
+            }
+        }
+    }
+    // The rebound: a thick jet that pinches off a bead. The column stands there later.
+    if i >= 11 && i < 26 { return }
+    for k in 0..110 {
+        let q = k.to_f32() / 110.0
+        let tau = age - 0.20 - 0.07 * q
+        if tau > 0.0 {
+            let y = 3.7 * h.power * (1.0 - 0.8 * q) * tau - 3.75 * tau * tau - 0.05
+            if y > -0.10 {
+                let size = (if k < 18 { 0.10 } else { 0.055 + 0.035 * q }) * std.f32.exp(-0.35 * tau)
+                splat(mut f, v(h.x + 0.05 * tau * (hash(k, 68) - 0.5), y - sink, h.z + 0.05 * tau * (hash(k, 69) - 0.5)), size)
+            }
+        }
+    }
+}
+
+// ── The twist ─────────────────────────────────────────────────────────────────
+
+priv const ROPE: u64 = 3000
+
+priv fn column_height(t: f32) -> f32 {
+    2.35 * glide(t, 7.9, 12.2) + 0.45 * glide(t, 12.0, BURST)
+}
+
+priv struct Bead { p: bloodshot.V3, r: f32 }
+
+/// Bead i of the column: three heavy strands wound into a rope, then three thin threads
+/// circling it, and a head that gathers at the top.
+priv fn rope(i: u64, t: f32) -> Bead {
+    let height = column_height(t)
+    let age = kick_age(t)
+    let swell = glide(t, 8.0, 9.2)
+    let strand = (i % 3).to_f32() * TAU / 3.0
+    let sway = 0.20 * glide(t, 9.0, 11.0)
+    if i < 2100 {
+        let s = std.f32.pow((i / 3).to_f32() / 700.0, 0.9)
+        let twist = strand + (4.5 + 5.0 * glide(t, 9.0, BURST)) * s - 2.4 * t
+        let beat = gauss(s - age * 2.0, 0.09) * std.f32.exp(-age * 2.0)
+        let off = 0.50 * std.f32.exp(-s * 9.0) + 0.105 + 0.035 * std.f32.sin(8.0 * s - 3.0 * t) + 0.07 * beat
+        let r = 0.055 + 0.055 * std.f32.exp(-s * 7.0) + 0.040 * beat + 0.012 * std.f32.sin(17.0 * s + 4.0 * t + strand)
+        return Bead {
+            p: v(off * std.f32.cos(twist) + sway * s * std.f32.sin(3.0 * s + 2.1 * t), s * height - 0.03,
+                 off * std.f32.sin(twist) + sway * s * std.f32.cos(2.4 * s + 1.6 * t))
+            r: r * swell
+        }
+    }
+    if i < 2300 {
+        // The head: a slow, lopsided bulb.
+        let a = hash(i, 71) * TAU
+        let c = hash(i, 72) * 2.0 - 1.0
+        let flat = std.f32.sqrt(1.0 - c * c)
+        let size = 0.115 * glide(t, 8.6, 11.0) * (1.0 + 0.10 * std.f32.sin(3.1 * t) + 0.25 * kick_env(t))
+        return Bead {
+            p: v(size * flat * std.f32.cos(a) + sway * std.f32.sin(3.0 + 2.1 * t), height - 0.04 + size * c * (1.9 + 0.4 * std.f32.sin(2.3 * t)) * (if c > 0.0 { 1.0 } else { 1.8 }),
+                 size * flat * std.f32.sin(a) + sway * std.f32.cos(2.4 + 1.6 * t))
+            r: 0.062 * swell * (1.0 - 0.3 * c)
+        }
+    }
+    let u = ((i - 2300) / 3).to_f32() / 233.0
+    let which = (i % 3).to_f32()
+    let turn = strand + u * (6.5 + which) + t * (1.9 + 0.35 * which)
+    let spread = glide(t, 9.0, 11.0)
+    let r = (0.52 + 0.36 * std.f32.sin(3.14159 * u) + 0.08 * std.f32.sin(9.0 * u - 5.0 * t + strand)) * spread
+    let pulse = 0.5 + 0.5 * std.f32.sin(30.0 * u - 6.0 * t + strand)
+    Bead {
+        p: v(r * std.f32.cos(turn), 0.0 + u * height * (0.94 - 0.09 * which), r * std.f32.sin(turn))
+        r: (0.024 + 0.030 * pulse * pulse * pulse) * spread
+    }
+}
+
+// ── Logo ──────────────────────────────────────────────────────────────────────
+
+priv const ADVANCE: f32 = 0.98
+priv const LOGO_Y: f32 = 0.62
+
+@derive(Copy)
+priv struct Seg { ax: f32, ay: f32, bx: f32, by: f32 }
+
+priv fn path(mut out: Vec<Seg>, x: f32, points: [f32]) {
+    let n = points.len / 2
+    for i in 1..n {
+        out.push(Seg {
+            ax: x + points[2 * i - 2], ay: LOGO_Y + points[2 * i - 1]
+            bx: x + points[2 * i], by: LOGO_Y + points[2 * i + 1]
+        })
+    }
+}
+
+priv fn slot(start: f32, i: u64) -> f32 { start + i.to_f32() * ADVANCE }
+
+/// Stroke letters in a 0.58 x 1.0 box.
+priv fn letters() -> Vec<Seg> {
+    let out: Vec<Seg> = []
+    let start = -(8.0 * ADVANCE + 0.58) * 0.5
+    // B
+    path(mut out, slot(start, 0), [0.0, 0.0, 0.0, 1.0, 0.34, 1.0, 0.50, 0.91, 0.52, 0.74, 0.44, 0.59, 0.30, 0.53, 0.0, 0.53])
+    path(mut out, slot(start, 0), [0.30, 0.53, 0.50, 0.45, 0.58, 0.27, 0.50, 0.08, 0.32, 0.0, 0.0, 0.0])
+    // L
+    path(mut out, slot(start, 1), [0.02, 1.0, 0.02, 0.0, 0.54, 0.0])
+    // O O
+    for i in 2..4 {
+        path(mut out, slot(start, i), [0.29, 1.0, 0.49, 0.92, 0.58, 0.70, 0.58, 0.30, 0.49, 0.08, 0.29, 0.0, 0.09, 0.08, 0.0, 0.30, 0.0, 0.70, 0.09, 0.92, 0.29, 1.0])
+    }
+    // D
+    path(mut out, slot(start, 4), [0.0, 0.0, 0.0, 1.0, 0.28, 1.0, 0.49, 0.88, 0.58, 0.65, 0.58, 0.35, 0.49, 0.12, 0.28, 0.0, 0.0, 0.0])
+    // R
+    path(mut out, slot(start, 5), [0.0, 0.0, 0.0, 1.0, 0.36, 1.0, 0.52, 0.90, 0.56, 0.73, 0.50, 0.56, 0.34, 0.48, 0.0, 0.48])
+    path(mut out, slot(start, 5), [0.28, 0.48, 0.57, 0.0])
+    // A
+    path(mut out, slot(start, 6), [0.0, 0.0, 0.29, 1.0, 0.58, 0.0])
+    path(mut out, slot(start, 6), [0.11, 0.34, 0.47, 0.34])
+    // V
+    path(mut out, slot(start, 7), [0.0, 1.0, 0.29, 0.0, 0.58, 1.0])
+    // E
+    path(mut out, slot(start, 8), [0.54, 1.0, 0.02, 1.0, 0.02, 0.0, 0.54, 0.0])
+    path(mut out, slot(start, 8), [0.02, 0.52, 0.44, 0.52])
+    out
+}
+
+/// The point at arc length u (0..1) along all the strokes.
+priv fn on_word(segs: Vec<Seg>, u: f32) -> bloodshot.V3 {
+    let total: f32 = 0.0
+    for g in segs.view_of() { total = total + std.f32.hypot(g.bx - g.ax, g.by - g.ay) }
+    let left = u * total
+    for g in segs.view_of() {
+        let len = std.f32.hypot(g.bx - g.ax, g.by - g.ay)
+        if left <= len {
+            let k = left / len
+            return v(mixf(g.ax, g.bx, k), mixf(g.ay, g.by, k), 0.0)
+        }
+        left = left - len
+    }
+    v(0.0, 0.0, 0.0)
+}
+
+/// Bead i after the burst: it starts where the column was, flies, then becomes the word.
+priv const SHARDS: u64 = 4200
+priv fn shard(goal: bloodshot.V3, i: u64, t: f32) -> Bead {
+    // Beads leave in short lengths of strand, so the burst tears instead of foaming.
+    let c = i / 14
+    let from = rope((c * 173) % (ROPE - 42) + (i % 14) * 3, BURST - 0.001)
+    let angle = hash(c, 2) * TAU + 0.10 * (hash(i, 3) - 0.5)
+    let a = std.num.max<f32>(t - BURST, 0.0)
+    // Fast out of the burst, then slow motion.
+    let travel = (1.0 - std.f32.exp(-2.6 * a)) / 2.6 + 0.10 * a
+    let speed = 0.5 + 7.5 * hash(c, 4) * hash(c, 5) + (0.9 + 1.6 * hash(c, 11)) * (i % 14).to_f32() / 14.0
+    let lift = -0.2 + 1.0 * hash(c, 6)
+    let free = v(from.p.x + std.f32.cos(angle) * speed * travel,
+                 std.num.max<f32>(from.p.y + lift * speed * travel - 0.30 * a * a, 0.05),
+                 from.p.z + std.f32.sin(angle) * speed * travel * 0.5)
+    // Neighbours along a stroke arrive together, left to right.
+    let start = 16.05 + 0.055 * (goal.x + 4.5) + 0.22 * hash(c, 8)
+    let e = glide(t, start, start + 1.15)
+    let curl = 0.55 * std.f32.sin(3.14159 * e) * (hash(c, 9) - 0.5)
+    let wave = 0.012 * std.f32.sin(6.0 * goal.x + 5.0 * goal.y - 6.0 * t) + 0.030 * kick_env(t) * std.f32.sin(4.0 * goal.x - 12.0 * t)
+    let home = v(goal.x, goal.y + wave, goal.z)
+    let p = free.mul(1.0 - e).add(home.mul(e))
+    let big = hash(c, 10)
+    // Each length is a teardrop: thick at the head, drawn to nothing at the tail.
+    let along = (i % 14).to_f32() / 13.0
+    let taper = 0.25 + 0.95 * along * along + 0.35 * gauss(along - 0.45, 0.10) * hash(c, 12)
+    Bead { p: v(p.x, p.y + curl, p.z + curl), r: mixf((0.028 + 0.075 * big * big * big) * taper + 0.008, 0.066 + 0.014 * kick_env(t), e) }
+}
+
+/// Drips that leave the word once it stands.
+priv fn drips(mut f: Fluid, t: f32) {
+    let spots: [f32; 7] = [-3.62, -2.35, -1.20, 0.02, 1.42, 2.36, 3.92]
+    for i in 0..7 {
+        let a = t - (HIT + 0.05 + 0.09 * ((i * 3) % 7).to_f32())
+        if a > 0.0 {
+            let long = (0.16 + 0.14 * hash(i, 81)) * (1.0 - std.f32.exp(-1.6 * a))
+            for k in 0..16 {
+                let s = k.to_f32() / 15.0
+                let r = mixf(0.040, 0.026, s) + 0.034 * gauss(s - 1.0, 0.16)
+                splat(mut f, v(spots[i], LOGO_Y - 0.08 - long * s, 0.02), r)
+            }
+        }
+    }
+}
+
+// ── Picture ───────────────────────────────────────────────────────────────────
+
+/// Meshes of one frame. The Linux tracer only deforms tiny patches, so every
+/// moving surface is baked as an ordinary mesh for the frames of this run.
+@derive(Copy)
+priv struct Baked { pool: bloodshot.MeshId, liquid: bloodshot.MeshId, wet: bool }
+
+priv struct Rig {
+    first: u64
+    frames: Vec<Baked>
+    drop: bloodshot.MeshId
+    card: bloodshot.MeshId
+}
+
+/// How far the pool has sunk under the logo, so its reflection clears the link.
+priv fn sunk(t: f32) -> f32 { 0.85 * glide(t, HIT - 0.9, HIT + 0.5) }
+
+/// Everything airborne at time t.
+priv fn pour(goals: Vec<bloodshot.V3>, t: f32) -> Fluid {
+    let f = dry()
+    for i in 0..KICKS { crown(mut f, i, t, sunk(t)) }
+    if t >= 7.95 && t < BURST {
+        for i in 0..ROPE {
+            let b = rope(i, t)
+            splat(mut f, b.p, b.r)
+        }
+    }
+    if t >= BURST {
+        for i in 0..SHARDS {
+            let b = shard(goals[i], i, t)
+            splat(mut f, b.p, b.r)
+        }
+        drips(mut f, t)
+    }
+    f
+}
+
+priv fn bake<S: bloodshot.PatchSource + std.Copy>(move m: bloodshot.Mesh3D, source: S) -> bloodshot.Mesh3D {
+    let n = m.positions.len()
+    for i in 0..n {
+        let pv = bloodshot.PatchSource.sample_vertex(source, i, 0u64)
+        m.positions[i] = pv.point
+        m.normals[i] = pv.normal
+    }
+    m
+}
+
+/// Opaque and wet: a deep red body under a thin clear film. The body gives the splash
+/// volume; the film gives it the hard highlights.
+priv fn blood_red() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: v(0.36, 0.0035, 0.005), metallic: 0.45, roughness: 0.20
+        clearcoat: 0.85, coat_roughness: 0.035, coat_ior: 1.38
+    }
+}
+
+/// The pool is seen at a grazing angle, where a clear film would bleach it.
+priv fn pool_red() -> bloodshot.Material3D {
+    bloodshot.Material3D {
+        albedo: v(0.30, 0.0025, 0.004), metallic: 0.85, roughness: 0.12
+        clearcoat: 0.10, coat_roughness: 0.03, coat_ior: 1.33
+    }
+}
+
+/// A sphere stretched along its velocity, volume preserved.
+priv fn droplet(mut s: bloodshot.Scene3D, mesh: bloodshot.MeshId, p: bloodshot.V3, vel: bloodshot.V3, radius: f32) {
+    if radius <= 0.002 { return }
+    let speed = vel.length()
+    let k = 1.0 + std.num.min<f32>(speed * 0.16, 1.7)
+    let along = if speed > 0.001 { vel.mul(1.0 / speed) } else { v(0.0, 1.0, 0.0) }
+    let helper = if std.f32.abs(along.y) > 0.9 { v(1.0, 0.0, 0.0) } else { v(0.0, 1.0, 0.0) }
+    let side = helper.cross(along).unit()
+    let other = side.cross(along).unit()
+    let thin = radius / std.f32.sqrt(k)
+    s.instance(mesh, bloodshot.Transform3D {
+        x: side.mul(thin), y: along.mul(radius * k), z: other.mul(thin), origin: p
+    }, blood_red())
+}
+
+priv fn expose(rig: Rig, mut s: bloodshot.Scene3D, frame: u64, t: f32) {
+    // Camera: one move per act, always drifting, with a small push on each kick.
+    let act2 = glide(t, 2.4, 4.6)
+    let act3 = glide(t, 7.6, 12.5)
+    let act4 = glide(t, BURST, 16.2)
+    let act5 = glide(t, 16.3, HIT)
+    let eye = v(0.0, 1.55 + 0.25 * t, 6.6 - 0.28 * std.num.min<f32>(t, 3.0))
+    let aim = v(0.0, 0.55, 0.0)
+    eye = v(mixf(eye.x, -0.5, act2), mixf(eye.y, 1.9, act2), mixf(eye.z, 7.4, act2))
+    aim = v(mixf(aim.x, -1.05, act2), mixf(aim.y, 0.62, act2), 0.0)
+    eye = v(mixf(eye.x, 0.0, act3), mixf(eye.y, 2.3, act3), mixf(eye.z, 9.4, act3))
+    aim = v(mixf(aim.x, -1.15, act3), mixf(aim.y, 1.45, act3), 0.0)
+    eye = v(mixf(eye.x, 0.0, act4), mixf(eye.y, 2.4, act4), mixf(eye.z, 11.4, act4))
+    aim = v(mixf(aim.x, 0.0, act4), mixf(aim.y, 1.35, act4), 0.0)
+    let push = 0.35 * glide(t, HIT, 20.0)
+    eye = v(eye.x, mixf(eye.y, 1.65, act5), mixf(eye.z, 12.3, act5) - push)
+    aim = v(aim.x, mixf(aim.y, 0.82, act5), 0.0)
+    let yaw = 0.30 * std.f32.sin((t - 5.6) * 0.55) * act2 * (1.0 - act5)
+    let arm = eye.sub(aim).mul(1.0 - 0.012 * kick_env(t))
+    eye = aim.add(v(arm.x * std.f32.cos(yaw) + arm.z * std.f32.sin(yaw), arm.y, arm.z * std.f32.cos(yaw) - arm.x * std.f32.sin(yaw)))
+    let focus = v(0.0, aim.y, 0.0).sub(eye).length()
+    let cam = bloodshot.Camera3D.photograph(eye, aim, focus, 0.24, 0.49, 0.0)
+
+    s.begin(cam, bloodshot.Trace3D {
+        spp: 20u32, bounces: 4u32, denoise_passes: 2u32, coverage_filter: 0.6
+        environment: v(0.0022, 0.0009, 0.0009), exposure: 1.25
+    })
+
+    // Studio. Cards are hidden from the camera and only live in reflections.
+    let up = v(0.0, 1.0, 0.0)
+    let target = v(0.0, 0.8, 0.0)
+    s.area_light(rig.card, v(-5.2, 5.0, 3.4), target, up, 2.6, 3.4, v(250.0, 222.0, 208.0))
+    s.area_light(rig.card, v(9.0, 3.4, -3.0), target, up, 1.2, 5.6, v(230.0, 70.0, 60.0))
+    // A low horizon strip draws the ripples. It is wider than the frame, so it has no ends.
+    s.area_light(rig.card, v(0.0, 2.2, -13.0), v(0.0, 1.6, 0.0), up, 46.0, 0.30, v(11.0, 1.5, 1.1))
+    // A far wall catches a dull red glow, so silhouettes read against something.
+    s.instance(rig.card, bloodshot.Transform3D {
+        x: v(60.0, 0.0, 0.0), y: v(0.0, 26.0, 0.0), z: v(0.0, 0.0, 1.0), origin: v(0.0, 6.0, -19.0)
+    }, bloodshot.Material3D { albedo: v(0.30, 0.012, 0.012), roughness: 1.0 })
+    // Its lamp hides below the pool's far rim, where no reflection can find it.
+    s.area_light(rig.card, v(2.0, -1.1, -17.4), v(2.0, 1.2, -19.0), up, 12.0, 0.8, v(13.0, 1.3, 1.0).mul(1.0 - 0.45 * act5))
+    s.area_light(rig.card, v(-1.0, 4.0, 15.0), target, up, 13.0, 5.0, v(5.5, 4.2, 3.9).mul(1.0 + 3.2 * act5))
+    s.area_light(rig.card, v(2.0, 7.0, 0.5), target, v(0.0, 0.0, -1.0), 5.5, 0.7, v(120.0, 112.0, 108.0))
+    s.area_light(rig.card, v(9.0, 3.0, 14.0), target, up, 1.2, 5.0, v(90.0, 66.0, 60.0))
+
+    let ready = frame >= rig.first && frame - rig.first < rig.frames.len()
+    if ready {
+        let baked = rig.frames[frame - rig.first]
+        s.instance(baked.pool, bloodshot.Transform3D.at(v(0.0, -sunk(t), 0.0)), pool_red())
+        if baked.wet { s.instance(baked.liquid, bloodshot.Transform3D {}, blood_red()) }
+    }
+
+    // The first drop.
+    if t < 0.5 {
+        let u = t / 0.5
+        droplet(mut s, rig.drop, v(0.0, 2.3 * (1.0 - u * u) + 0.10, 0.0), v(0.0, -7.8 * u, 0.0), 0.16)
+    }
+    // A second one opens the beat.
+    if t > 2.42 && t < 3.0 {
+        let u = (t - 2.42) / 0.58
+        let h = hit(1)
+        droplet(mut s, rig.drop, v(h.x, 2.9 * (1.0 - u * u) + 0.10, h.z), v(0.0, -8.0 * u, 0.0), 0.15)
+    }
+    // Spray too fine for the grid.
+    for k in 0..KICKS {
+        let h = hit(k)
+        let q = (t - kick_time(k)) * h.rate - 0.03
+        if q > 0.0 && q < 1.4 {
+            for i in 0..70 {
+                let id = k * 70 + i
+                let angle = hash(id, 11) * TAU
+                let out = (1.2 + 1.7 * hash(id, 12)) * h.power
+                let vy = (2.2 + 3.6 * hash(id, 13)) * h.power
+                let y = vy * q - 3.75 * q * q
+                if y > 0.0 {
+                    let r = h.start + out * q
+                    let size = hash(id, 14)
+                    droplet(mut s, rig.drop, v(h.x + r * std.f32.cos(angle), y - sunk(t), h.z + r * std.f32.sin(angle)),
+                            v(out * std.f32.cos(angle), vy - 7.5 * q, out * std.f32.sin(angle)), 0.009 + 0.026 * size * size)
+                }
+            }
+        }
+    }
+}
+
+// ── Code and link ─────────────────────────────────────────────────────────────
+
+/// DejaVu Sans Mono, the Linux monospace face, advances 0.602 em per glyph.
+priv fn mono_w(text: str, size: f32) -> f32 { text.len().to_f32() * size * 0.602 }
+
+priv fn faded(ink: ui.Color, alpha: f32) -> ui.Color { bloodshot.mix_color(ui.Color.srgb(0u8, 0u8, 0u8, 0.0), ink, alpha) }
+
+priv fn typed(text: str, t: f32, start: f32) -> str {
+    if t < start { return "" }
+    let n = std.num.min<f32>((t - start) * 24.0, text.len().to_f32()).to_u64()
+    if n == 0 { "" } else { text[0..n].clone() }
+}
+
+priv fn line(mut v: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, key: str, text: str,
+             x: f32, y: f32, size: f32, ink: ui.Color) {
+    if text.len() == 0 { return }
+    bloodshot.draw_text_spec(mut v, mut stage, key, text,
+        bloodshot.TextSpec { x, y, size_pt: size, face: ui.FACE_MONO, ink })
+}
+
+priv fn code(mut view: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: f32) {
+    if t < 3.0 || t > 16.3 { return }
+    let alpha = 1.0 - glide(t, 15.7, 16.3)
+    let size: f32 = 23.0
+    let x: f32 = 58.0
+    let y: f32 = 54.0
+    let step: f32 = 32.0
+    // Keyword in red, the rest in bone white.
+    let kw = faded(RED, alpha)
+    let ink = faded(INK, alpha)
+    let gutter = mono_w("    ", size)
+    let after_loop = mono_w("loop ", size)
+    let after_word = mono_w("sample ", size)
+    let after_sleep = mono_w("sleep ", size)
+    let after_play = mono_w("play ", size)
+
+    line(mut view, mut stage, "k1", typed("loop", t, 3.0), x, y, size, kw)
+    line(mut view, mut stage, "a1", typed("drums", t, 3.2), x + after_loop, y, size, ink)
+    line(mut view, mut stage, "k2", typed("sample", t, 3.5), x + gutter, y + step, size, kw)
+    line(mut view, mut stage, "a2", typed("kick", t, 3.78), x + gutter + after_word, y + step, size, ink)
+    line(mut view, mut stage, "k3", typed("sleep", t, 4.0), x + gutter, y + 2.0 * step, size, kw)
+
+    let changed = t >= BURST
+    let number = if changed { "0.5" } else { typed("1", t, 4.25) }
+    let nx = x + gutter + after_sleep
+    let ny = y + 2.0 * step
+    let marked = glide(t, 14.45, 14.7) * (1.0 - glide(t, 15.5, 15.9))
+    if marked > 0.0 {
+        let text_shown = if changed { "0.5" } else { "1" }
+        let w = mono_w(text_shown, size)
+        let _ = bloodshot.draw_panel_spec(mut view, "mark", ui.Rect.new(nx - 4.0, ny - 1.0, w + 8.0, size * 1.34),
+            bloodshot.PanelSpec { radius: 4.0, fill: faded(if changed { RED } else { INK }, marked * alpha) })
+    }
+    let number_ink = if marked > 0.5 { ui.Color.srgb(12u8, 4u8, 4u8, 1.0) } else { ink }
+    line(mut view, mut stage, "n3", number, nx, ny, size, number_ink)
+
+    let second = y + 3.6 * step
+    line(mut view, mut stage, "k4", typed("loop", t, 8.0), x, second, size, kw)
+    line(mut view, mut stage, "a4", typed("bass", t, 8.2), x + after_loop, second, size, ink)
+    line(mut view, mut stage, "k5", typed("play", t, 8.45), x + gutter, second + step, size, kw)
+    line(mut view, mut stage, "a5", typed("c2", t, 8.65), x + gutter + after_play, second + step, size, ink)
+    line(mut view, mut stage, "k6", typed("sleep", t, 8.8), x + gutter, second + 2.0 * step, size, kw)
+    line(mut view, mut stage, "a6", typed("1", t, 9.05), x + gutter + after_sleep, second + 2.0 * step, size, ink)
+
+    let third = second + 3.6 * step
+    line(mut view, mut stage, "k7", typed("loop", t, 10.0), x, third, size, kw)
+    line(mut view, mut stage, "a7", typed("lead", t, 10.2), x + after_loop, third, size, ink)
+    line(mut view, mut stage, "k8", typed("play", t, 10.45), x + gutter, third + step, size, kw)
+    line(mut view, mut stage, "a8", typed("c4 eb4 g4", t, 10.65), x + gutter + after_play, third + step, size, ink)
+    line(mut view, mut stage, "k9", typed("sleep", t, 11.1), x + gutter, third + 2.0 * step, size, kw)
+    line(mut view, mut stage, "a9", typed("0.5", t, 11.35), x + gutter + after_sleep, third + 2.0 * step, size, ink)
+
+    // Cursor on the newest line, blinking on the beat.
+    if t < 4.6 && std.f32.floor(t * 4.0).to_u64() % 2 == 0 {
+        let row: f32 = if t < 3.5 { 0.0 } else if t < 4.0 { 1.0 } else { 2.0 }
+        let done = if t < 3.2 { typed("loop", t, 3.0).len().to_f32() }
+                   else if t < 3.5 { 5.0 + typed("drums", t, 3.2).len().to_f32() }
+                   else if t < 3.78 { 4.0 + typed("sample", t, 3.5).len().to_f32() }
+                   else if t < 4.0 { 11.0 + typed("kick", t, 3.78).len().to_f32() }
+                   else if t < 4.25 { 4.0 + typed("sleep", t, 4.0).len().to_f32() }
+                   else { 10.0 + typed("1", t, 4.25).len().to_f32() }
+        let advance = gutter / 4.0
+        let _ = bloodshot.draw_panel_spec(mut view, "cursor",
+            ui.Rect.new(x + done * advance + 2.0, y + row * step + 2.0, advance * 0.85, size * 1.1),
+            bloodshot.PanelSpec { fill: RED })
+    }
+}
+
+priv fn link(mut view: ui.View<bloodshot.PreviewMsg>, mut stage: bloodshot.Stage, t: f32) {
+    let alpha = glide(t, HIT + 0.35, HIT + 0.9)
+    if alpha <= 0.0 { return }
+    let text = "github.com/umi008/bloodrave"
+    let size: f32 = 25.0
+    let w = mono_w(text, size)
+    let _ = bloodshot.draw_panel_spec(mut view, "plate", ui.Rect.new(480.0 - w * 0.5 - 18.0, 369.0, w + 36.0, 46.0),
+        bloodshot.PanelSpec { radius: 23.0, fill: faded(ui.Color.srgb(6u8, 1u8, 1u8, 1.0), 0.8 * alpha) })
+    line(mut view, mut stage, "url", text, 480.0 - w * 0.5, 375.0, size, faded(INK, alpha))
+}
+
+impl bloodshot.Painter for Rig {
+    fn draw(r: Rig, sample: bloodshot.Sample, mut stage: bloodshot.Stage, mut v: ui.View<bloodshot.PreviewMsg>) {
+        let t = bloodshot.secs(sample.t_ns)
+        let root = v.open_stack("root", ui.Box { w: ui.Sizing.Fill, h: ui.Sizing.Fill })
+        expose(r, mut stage.scene3d, sample.frame, t)
+        stage.set_cinema_grade(bloodshot.gpu.CinemaGrade {
+            log_contrast: 1.05, bloom_threshold: 1.25, bloom_intensity: 0.07
+            bloom_radius_px: 22.0, vignette: 0.22
+        })
+        code(mut v, mut stage, t)
+        link(mut v, mut stage, t)
+        v.end(move root)
+    }
+}
+
+priv fn film(first: u64, last: u64) -> bloodshot.Scene<Rig> fails { bloodshot.Error } {
+    let g = bloodshot.Geometry3D {}
+    let segs = letters()
+    let goals: Vec<bloodshot.V3> = []
+    for i in 0..SHARDS { goals.push(on_word(segs, (i.to_f32() + 0.5) / SHARDS.to_f32())) }
+    let empty = g.add(bloodshot.Mesh3D.panel())
+    let frames: Vec<Baked> = []
+    let sea = still_sea()
+    for frame in first..last {
+        let t = frame.to_f32() / 30.0
+        sail(mut sea, frame)
+        let pool = g.add(bake(pool_mesh(), Pool { h: sea.h.view_of(), t }))
+        let f = pour(goals, t)
+        let m = skin_mesh(f)?
+        let wet = m.positions.len() > 0
+        let liquid = if wet { g.add(move m) } else { empty }
+        frames.push(Baked { pool, liquid, wet })
+    }
+    let rig = Rig {
+        first, frames: move frames
+        drop: g.add(bloodshot.Mesh3D.sphere(1.0, 3))
+        card: g.add(bloodshot.Mesh3D.panel())
+    }
+    let seq = bloodshot.Seq.new()
+    let _ = seq.beat("Drop")
+    seq.seek(bloodshot.ms(3000))
+    let _ = seq.beat("Code")
+    seq.seek(bloodshot.ms(8000))
+    let _ = seq.beat("Rise")
+    seq.seek(bloodshot.ms(15000))
+    let _ = seq.beat("Burst")
+    seq.seek(bloodshot.ms(18000))
+    let _ = seq.beat("Logo")
+    seq.seek(bloodshot.ms(20000))
+    bloodshot.Scene<Rig> {
+        title: "BLOODRAVE", duration_ns: bloodshot.ms(20000), rig: move rig, geometry: move g
+        spec: bloodshot.CanvasSpec { fps: bloodshot.Fps(30u32), ..bloodshot.CanvasSpec.hd1080p60() }
+        tl: seq.compile_timeline()?, audio: []
+    }
+}
+
+pub fn main() -> u8 {
+    provide { bloodshot.FilmHost } {
+        let params = try { bloodshot.FilmParams.parse(std.os.args())? } catch { u => return cli.report(u) }
+        try {
+            params.apply_cli_overrides()?
+            // The frame window whose meshes this process bakes.
+            let first = params.float(bloodshot.FloatParam {
+                name: "first", domain: .Look, initial: 0.0, min: 0.0, max: 600.0, help: "First baked frame"
+            })?
+            let last = params.float(bloodshot.FloatParam {
+                name: "last", domain: .Look, initial: 1.0, min: 0.0, max: 600.0, help: "One past the last baked frame"
+            })?
+            match params.finish()? {
+                .Some(opts) => bloodshot.run_scene_cli(film(first.to_u64(), last.to_u64())?, opts)
+                .None => 0u8
+            }
+        } catch {
+            e => { std.sys.Stdio.eprintln("bloodrave: ${e.detail}"); 1u8 }
+        }
+    }
+}

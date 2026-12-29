@@ -1,0 +1,29 @@
+diff --git a/src/linux/compute.c b/src/linux/compute.c
+index 1ae13aa..c82c3fb 100644
+--- a/src/linux/compute.c
++++ b/src/linux/compute.c
+@@ -3,6 +3,7 @@
+ // requesting author. Do not continue with an invalid wgpu object.
+ #include "compute.h"
+ #include <stdatomic.h>
++#include <webgpu/wgpu.h>
+ #include <stdio.h>
+ #include <stdlib.h>
+ #include <string.h>
+@@ -52,10 +53,15 @@ Compute *bs_compute(void) {
+   if (g.device) { g.error[0]=0; return &g; }
+   if (g.error[0]) return &g;
+   WGPUInstanceDescriptor desc=WGPU_INSTANCE_DESCRIPTOR_INIT;
+-  g.instance=wgpuCreateInstance(&desc);
++  WGPUInstanceExtras extras = {0};
++        extras.chain.sType = (WGPUSType)WGPUSType_InstanceExtras;
++        extras.flags = WGPUInstanceFlag_Default | WGPUInstanceFlag_WithEnv;
++        desc.nextInChain = &extras.chain;
++        g.instance=wgpuCreateInstance(&desc);
+   if (!g.instance) { strcpy(g.error,"cannot initialize wgpu"); return &g; }
+   WGPURequestAdapterOptions options=WGPU_REQUEST_ADAPTER_OPTIONS_INIT;
+   options.backendType=WGPUBackendType_Vulkan;
++  options.powerPreference=WGPUPowerPreference_HighPerformance;
+   Wait w={.gpu=&g};
+   WGPURequestAdapterCallbackInfo acb=WGPU_REQUEST_ADAPTER_CALLBACK_INFO_INIT;
+   acb.mode=WGPUCallbackMode_AllowSpontaneous;

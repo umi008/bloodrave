@@ -6,6 +6,8 @@ The audio engine is written in [Blood](https://blood-lang.org), compiled to WebA
 
 ![BLOODRAVE playing: a drop lands and throws up a crown of red liquid beside the code](docs/screenshot.png)
 
+[Watch the 20-second film](docs/promo.mp4), with music made in BLOODRAVE.
+
 ## Try it
 
 You need Node 22 or newer and a browser with WebGL2 and AudioWorklet. The compiled engine is in the repository, so there is nothing to build.
@@ -49,6 +51,8 @@ loop melody
 
 Edits land on the next bar. If a line has a mistake, the page points to it and the last good version keeps playing.
 
+The page opens with 13 programs to start from: six originals and seven public-domain classics, such as Korobeiniki, Für Elise and the Toccata in D minor.
+
 **Share** puts the whole program in the link. No server stores it.
 
 | Sound | What the blood does |
@@ -80,6 +84,7 @@ sh scripts/build.sh  # writes web/bloodrave.wasm
 | `web/audio/` | AudioWorklet and its client |
 | `web/visuals/` | WebGL2 liquid and logo |
 | `web/` | Editor page |
+| `video/` | Source of the [promo film](video/README.md) |
 
 Render a program to a WAV file without a browser:
 
